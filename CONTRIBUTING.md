@@ -48,6 +48,10 @@ ci: pin an action to a commit SHA
 The rules are in [.editorconfig](.editorconfig); most editors apply them automatically.
 Keep comments short and useful: explain *why*, not what the code already says.
 
+The web console in `src/TaskTracker.Api/wwwroot` is plain HTML, CSS and JavaScript without a build step.
+Its texts exist in English and Bulgarian; change both. If you change a request or response that it uses,
+update `site/demo-api.js` as well.
+
 ## Releases
 
 Maintainers release by updating `Version` in `src/TaskTracker.Api/TaskTracker.Api.csproj`,

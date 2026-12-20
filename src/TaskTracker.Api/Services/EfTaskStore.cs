@@ -83,14 +83,13 @@ public class EfTaskStore(
 
         if (!string.IsNullOrWhiteSpace(q.Search))
         {
-            // LIKE is case-insensitive for ASCII in SQLite. % and _ typed by the client are escaped
-            // so they are searched for literally instead of acting as wildcards.
-            var pattern = $"%{EscapeLike(q.Search.Trim())}%";
+            SqliteText.Register(db);
+            var term = q.Search.Trim();
             query = query.Where(t =>
-                EF.Functions.Like(t.Title, pattern, "\\") ||
-                (t.Description != null && EF.Functions.Like(t.Description, pattern, "\\")) ||
-                (t.Assignee != null && EF.Functions.Like(t.Assignee, pattern, "\\")) ||
-                t.Tags.Any(tag => EF.Functions.Like(tag, pattern, "\\")));
+                SqliteText.Contains(t.Title, term) ||
+                SqliteText.Contains(t.Description, term) ||
+                SqliteText.Contains(t.Assignee, term) ||
+                t.Tags.Any(tag => SqliteText.Contains(tag, term)));
         }
 
         if (q.Priority is { } priority)
@@ -106,9 +105,9 @@ public class EfTaskStore(
 
         if (!string.IsNullOrWhiteSpace(q.Assignee))
         {
-            // LIKE without wildcards: equality that ignores ASCII case.
-            var assignee = EscapeLike(q.Assignee.Trim());
-            query = query.Where(t => t.Assignee != null && EF.Functions.Like(t.Assignee, assignee, "\\"));
+            SqliteText.Register(db);
+            var assignee = q.Assignee.Trim();
+            query = query.Where(t => SqliteText.Same(t.Assignee, assignee));
         }
 
         if (q.Overdue)
@@ -205,9 +204,6 @@ public class EfTaskStore(
         (_, true) => query.OrderByDescending(t => t.Id),
         _ => query.OrderBy(t => t.Id)
     };
-
-    private static string EscapeLike(string value) =>
-        value.Replace(@"\", @"\\").Replace("%", @"\%").Replace("_", @"\_");
 
     private IQueryable<TaskItem> Tasks(bool includeDeleted) =>
         includeDeleted ? db.Tasks.IgnoreQueryFilters([AppDbContext.SoftDeleteFilter]) : db.Tasks;
@@ -413,7 +409,7 @@ public class EfTaskStore(
         var previousStatus = task.Status;
         change(task);
 
-        // EF Core remembers the values it loaded, so it can tell what is different now.
+        // The change tracker has the loaded values, so the history lists only real differences.
         var changes = db.Entry(task).Properties
             .Where(p => p.IsModified && !NotInHistory.Contains(p.Metadata.Name))
             .Select(p => new FieldChange

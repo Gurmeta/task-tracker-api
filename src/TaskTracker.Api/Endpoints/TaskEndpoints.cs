@@ -13,7 +13,6 @@ public static class TaskEndpoints
     private const long MaxRequestBodyBytes = 64 * 1024;
     private const string MergePatch = "application/merge-patch+json";
 
-    // Extension method: lets Program.cs call app.MapTaskEndpoints().
     public static IEndpointRouteBuilder MapTaskEndpoints(this IEndpointRouteBuilder routes)
     {
         MapTasks(routes, "/api/v1/tasks");

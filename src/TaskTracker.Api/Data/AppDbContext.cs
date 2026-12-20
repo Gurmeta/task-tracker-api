@@ -13,7 +13,6 @@ public class AppDbContext(DbContextOptions<AppDbContext> options, CurrentUser? c
     // Read by the query filters each time a query runs.
     private string? UserId => currentUser?.Id;
 
-    // Each DbSet<T> is a table. Tasks is the table of TaskItem rows.
     public DbSet<TaskItem> Tasks => Set<TaskItem>();
 
     public DbSet<TaskEvent> TaskEvents => Set<TaskEvent>();
@@ -31,6 +30,8 @@ public class AppDbContext(DbContextOptions<AppDbContext> options, CurrentUser? c
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        SqliteText.Map(modelBuilder);
+
         modelBuilder.Entity<TaskItem>(entity =>
         {
             entity.Property(t => t.Title).IsRequired().HasMaxLength(100);

@@ -5,48 +5,42 @@
 [![License: MIT](https://img.shields.io/github/license/Gurmeta/task-tracker-api)](LICENSE)
 [![.NET 10](https://img.shields.io/badge/.NET-10-512BD4)](https://dotnet.microsoft.com/download)
 
-A small REST API for managing tasks, built with C# and .NET 10 (ASP.NET Core Minimal API).
-It is a portfolio project that shows a complete delivery pipeline around a simple service:
-tests, a hardened container image, CI/CD, versioned releases and published API documentation.
+A task management REST API with a web console, built with C# and .NET 10 (ASP.NET Core Minimal API).
+It is a portfolio project: a small service built and delivered the way a real one would be, with tests,
+a hardened container image, CI/CD, versioned releases and documented design decisions.
 
-**Live project page:** <https://gurmeta.github.io/task-tracker-api/>
+**Live demo:** <https://gurmeta.github.io/task-tracker-api/> (runs in your browser on sample data)
+
+![The web console with the task board](docs/images/console.jpg)
 
 ## Highlights
 
-- Versioned REST API with filters, search, sorting, and cursor and offset paging
+- Versioned REST API with filters, search, sorting, cursor and offset paging, and JSON Merge Patch
 - Lost update protection (`ETag` / `If-Match`) and safe retries (`Idempotency-Key`)
+- Accounts with private tasks; anonymous use of public tasks
+- Signed webhooks with protection against server-side request forgery
 - Soft delete with restore, bulk operations and a history of every change
+- Web console: board, list, API explorer, webhooks and metrics; English and Bulgarian, three themes
 - Prometheus metrics, liveness and readiness probes, correlation ids, rate limiting
 - EF Core with SQLite and versioned migrations applied at startup
-- Integration tests that run against the real API with a temporary database per test
-- Multi-stage Docker image: non-root user, health endpoint, data in a volume
-- GitHub Actions: build, test, migration check, vulnerable-package check, image smoke test
-- Tag-driven releases: versioned image on GHCR and a GitHub Release with generated notes
-- Least-privilege workflows, with every third-party action pinned to a commit SHA
+- Multi-stage Docker image with a non-root user, built, tested and released by GitHub Actions
 
-## Architecture
-
-```mermaid
-flowchart LR
-    Client([Client]) -->|HTTP JSON| Middleware["Middleware<br/>correlation id, security headers,<br/>rate limiting"]
-    Middleware --> Endpoints["Minimal API endpoints<br/>validation"]
-    Endpoints --> Store["ITaskStore"]
-    Store --> Ef["EfTaskStore<br/>EF Core"]
-    Ef --> Db[("SQLite file")]
-    Prometheus([Prometheus]) -->|/metrics| Middleware
-```
-
-Endpoints depend on the `ITaskStore` interface, so the storage can be replaced without touching them.
+How the parts fit together and why: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Quick start
 
 ### Docker
 
 ```bash
-docker run --rm -p 8080:8080 -v task-tracker-data:/data ghcr.io/gurmeta/task-tracker-api:latest
+docker run --rm -p 8080:8080 -v task-tracker-data:/data \
+  -e Auth__SigningKey="$(openssl rand -hex 32)" \
+  ghcr.io/gurmeta/task-tracker-api:latest
 ```
 
-Pin a specific version in real use, for example `ghcr.io/gurmeta/task-tracker-api:1.0.0`.
+Then open <http://localhost:8080>. Keep the signing key in your secret store and pass the same one on every
+start; without it a temporary key is used and everyone is signed out on restart.
+
+Pin a specific version in real use, for example `ghcr.io/gurmeta/task-tracker-api:2.0.0`.
 
 ### From source
 
@@ -56,7 +50,7 @@ Requires the [.NET 10 SDK](https://dotnet.microsoft.com/download).
 dotnet run --project src/TaskTracker.Api
 ```
 
-With `dotnet run` the API listens on `http://localhost:5074` (the examples below use port 8080, the Docker port). In Development the OpenAPI document is served at `/openapi/v1.json`.
+With `dotnet run` the API listens on `http://localhost:5074` (the examples below use port 8080, the Docker port). The console is at `/` and the OpenAPI document at `/openapi/v1.json`.
 Sample requests are in `src/TaskTracker.Api/TaskTracker.Api.http` (REST Client extension for VS Code).
 
 ### Try it
@@ -91,7 +85,8 @@ Example response of the create call (`201 Created`):
   "updatedAt": null,
   "completedAt": null,
   "deletedAt": null,
-  "version": 1
+  "version": 1,
+  "ownerId": null
 }
 ```
 
@@ -136,7 +131,17 @@ All task endpoints are under `/api/v1`. The original address without the prefix 
 | GET    | `/api/v1/tasks/{id}/history` | 200              | 400, 404      | Changes of one task                    |
 | PATCH  | `/api/v1/tasks/bulk`         | 200              | 400           | Change up to 100 tasks                 |
 | DELETE | `/api/v1/tasks/bulk`         | 200              | 400           | Delete up to 100 tasks                 |
-| GET    | `/api/v1/events`             | 200              | 400           | Latest changes of all tasks            |
+| GET    | `/api/v1/events`             | 200              | 400           | Latest changes of visible tasks        |
+| POST   | `/api/v1/auth/register`      | 201              | 400, 409      | Create an account                      |
+| POST   | `/api/v1/auth/login`         | 200              | 400, 401      | Sign in                                |
+| GET    | `/api/v1/auth/me`            | 200              | 401           | The signed-in user                     |
+| POST   | `/api/v1/auth/logout`        | 204              | 401           | Sign out                               |
+| GET    | `/api/v1/webhooks`           | 200              |               | Your webhooks                          |
+| POST   | `/api/v1/webhooks`           | 201              | 400, 401, 409 | Add a webhook                          |
+| DELETE | `/api/v1/webhooks/{id}`      | 204              | 401, 404      | Delete a webhook                       |
+| POST   | `/api/v1/webhooks/{id}/test` | 200              | 401, 404      | Send a test event                      |
+| GET    | `/api/v1/webhooks/deliveries` | 200             | 400           | Latest delivery attempts               |
+| GET    | `/api/v1/metrics/summary`    | 200              |               | Recent request statistics              |
 | GET    | `/version`                   | 200              |               | Running service version                |
 | GET    | `/health`, `/health/live`    | 200              |               | Liveness probe                         |
 | GET    | `/health/ready`              | 200              | 503           | Readiness probe, checks the database   |
@@ -170,7 +175,7 @@ All query parameters of `GET /api/v1/tasks` can be combined:
 | `sort`                  | `id` (default), `createdAt`, `updatedAt`, `dueDate`, `title`, `priority` | Tasks without a due date come last in `dueDate` |
 | `order`                 | `asc` (default), `desc`                                        | Sort direction                                         |
 
-Text is compared without regard to case for the letters A to Z.
+Text is compared without regard to case, in any alphabet.
 
 ```bash
 curl "http://localhost:8080/api/v1/tasks?priority=High&tag=docs&sort=dueDate&order=desc"
@@ -178,7 +183,8 @@ curl http://localhost:8080/api/v1/tasks/stats
 ```
 
 `PATCH` changes only the properties in the body, for example `{"status": "Done"}`. An empty body returns `400`.
-To clear a description or a due date, use `PUT`.
+With `Content-Type: application/merge-patch+json` ([RFC 7386](https://www.rfc-editor.org/rfc/rfc7386)) a `null`
+clears `description`, `dueDate`, `tags` or `assignee`.
 
 ### Pagination
 
@@ -248,17 +254,48 @@ curl -X PATCH http://localhost:8080/api/v1/tasks/bulk \
 
 All changes are saved together or not at all. Ids that do not exist are listed in `notFoundIds`.
 
+## Accounts
+
+Without signing in, everyone works with the same public tasks. Register to get private ones:
+
+```bash
+curl -X POST http://localhost:8080/api/v1/auth/register \
+  -H "Content-Type: application/json" \
+  -d '{"email": "you@example.com", "displayName": "You", "password": "<at least 10 characters>"}'
+```
+
+Send the returned token as `Authorization: Bearer <token>`. Tasks created with it are visible only to you,
+and you still see the public ones. A token is valid for one hour; an invalid or expired one gets `401`.
+
+## Webhooks
+
+A signed-in user can register up to 10 webhooks for `task.created`, `task.updated`, `task.completed`,
+`task.deleted` and `task.restored`. They receive events of the user's own tasks and of public tasks:
+
+```json
+{ "id": "3b1f…", "event": "task.created", "timestamp": "2026-12-20T10:00:00Z", "data": { "id": 1, "title": "…" } }
+```
+
+Each request has `X-TaskTracker-Event`, `X-TaskTracker-Delivery` and `X-TaskTracker-Signature-256`. To verify it,
+compute `sha256=` followed by the hex HMAC-SHA256 of the raw body with the webhook's secret, and compare in
+constant time. The secret is returned once, when the webhook is created.
+
+Delivery is attempted once, within 5 seconds, without following redirects. Only public addresses can be reached.
+
 ## Operations
 
 - **Probes:** use `/health/live` for liveness and `/health/ready` for readiness. Only readiness depends on the database,
   so a database problem stops the traffic but does not restart the container.
 - **Metrics:** `/metrics` reports request counts and durations, .NET runtime data, rate limiting and
-  `tasktracker_task_changes_total`. It needs no login, so do not publish it outside your network.
+  `tasktracker_task_changes_total`. It and `/api/v1/metrics/summary` need no sign-in, so do not expose them
+  outside your network.
 - **Tracing a request:** every response has an `X-Correlation-Id`. The same id is in the request log, in error bodies and
   in the task history. A client can send its own (letters, digits, `.`, `_`, `-`, up to 64 characters).
-- **Rate limiting:** each client address has a sliding window. Probes and `/metrics` are not limited. Behind a reverse proxy
-  all clients share the address of the proxy: set `ASPNETCORE_FORWARDEDHEADERS_ENABLED=true`, but only if the service can be
-  reached through that proxy alone, because the setting trusts the `X-Forwarded-For` header.
+- **Rate limiting:** each client address has a sliding window, with a lower one for sign-in, registration and
+  webhook tests. Probes, `/metrics` and the console files are not limited. Behind a reverse proxy all clients share
+  the address of the proxy: set `ASPNETCORE_FORWARDEDHEADERS_ENABLED=true`, but only if the service can be reached
+  through that proxy alone, because the setting trusts the `X-Forwarded-For` header.
+- **TLS:** the container serves plain HTTP. Put it behind a proxy that terminates TLS before using accounts.
 
 ## Configuration
 
@@ -266,8 +303,9 @@ All changes are saved together or not at all. Ids that do not exist are listed i
 | ---------------------------- | ---------------------------- | ----------------------------- |
 | `ConnectionStrings__Default` | `Data Source=tasktracker.db` | Location of the SQLite file   |
 | `ASPNETCORE_HTTP_PORTS`      | `8080` in the container      | Port the service listens on   |
-| `ASPNETCORE_ENVIRONMENT`     | `Production`                 | `Development` exposes OpenAPI |
+| `Auth__SigningKey`           | temporary random key         | Signs access tokens, at least 32 bytes |
 | `RateLimiting__PermitLimit`  | `300`                        | Requests per window and client address, `0` = no limit |
+| `RateLimiting__AuthPermitLimit` | `10`                      | Lower limit for sign-in, registration and webhook tests, `0` = no limit |
 | `RateLimiting__WindowSeconds` | `60`                        | Length of the window          |
 
 The schema is created and updated automatically at startup through EF Core migrations.
@@ -296,7 +334,7 @@ Three workflows live in [`.github/workflows`](.github/workflows):
   Pushes to `main` publish the `edge` and `sha-*` image tags (development builds).
 - `release.yml` runs on `v*` tags. It checks the tag against the project version, runs the tests,
   publishes the versioned image and creates the GitHub Release.
-- `pages.yml` runs on pushes to `main`. It exports the OpenAPI document and deploys the project page to GitHub Pages.
+- `pages.yml` runs on pushes to `main`. It publishes the console with sample data and the OpenAPI document to GitHub Pages.
 
 Pull requests never publish anything. Images are pushed with the built-in `GITHUB_TOKEN`; no personal tokens are used.
 
@@ -306,28 +344,29 @@ The project follows [Semantic Versioning](https://semver.org/). The version live
 `<Version>` in `src/TaskTracker.Api/TaskTracker.Api.csproj`, and is reported by `GET /version`
 and by the OpenAPI document.
 
-Pushing a tag such as `v1.0.0` publishes these image tags:
+Pushing a tag such as `v2.0.0` publishes these image tags:
 
 | Tag      | Meaning                                     |
 | -------- | ------------------------------------------- |
-| `1.0.0`  | Exact release (use this in production)      |
-| `1.0`    | Latest patch of the 1.0 line                |
+| `2.0.0`  | Exact release (use this in production)      |
+| `2.0`    | Latest patch of the 2.0 line                |
 | `latest` | Latest stable release                       |
 | `edge`   | Latest build of `main` (not for production) |
 
-Pre-release tags such as `v1.0.0-rc.1` publish only their own tag. See the [CHANGELOG](CHANGELOG.md)
+Pre-release tags such as `v2.0.0-rc.1` publish only their own tag. See the [CHANGELOG](CHANGELOG.md)
 and the [Releases page](https://github.com/Gurmeta/task-tracker-api/releases).
 
 ## Scope and limitations
 
-This is a learning and portfolio project, not a production-ready service. On purpose, it does not have:
+This is a portfolio project, not a production service. On purpose, it does not have:
 
-- **Authentication or authorization.** Every caller can read and change every task.
-  Do not expose it to the internet as it is; put it behind a gateway that handles access.
-- **Multiple instances.** The data is one SQLite file and the rate limit is counted in memory, so run a single instance.
+- **Multiple instances.** The data is one SQLite file, and the rate limit and webhook queue live in memory.
   Back it up by copying the `/data` volume while the container is stopped.
-- **Users or ownership.** `assignee` is plain text; tasks are not linked to an account, and the history does not say who made a change.
-- **Clean-up of old data.** Deleted tasks and the history stay in the database until they are removed with `permanent=true`.
+- **Roles, password reset or email verification.** Anyone who can reach the service can register and can read
+  and change public tasks.
+- **Token revocation.** Sign-out discards the token on the client; it expires within an hour.
+- **Guaranteed webhook delivery.** There are no retries, and pending events are lost on restart.
+- **Clean-up of old data.** Deleted tasks and the history stay until they are removed with `permanent=true`.
 
 ## Security
 
@@ -335,7 +374,8 @@ This is a learning and portfolio project, not a production-ready service. On pur
 - CI fails on NuGet packages with known vulnerabilities; Dependabot proposes updates weekly.
 - Workflows use minimal permissions and actions pinned to commit SHAs.
 - Every response has security headers, and identifiers from clients are checked before they are logged.
-- No secrets are stored in the repository; configuration comes from environment variables.
+- Passwords are stored only as salted hashes; no secrets are stored in the repository.
+- The console runs under a strict Content Security Policy and loads nothing from other sites.
 
 To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
@@ -348,8 +388,8 @@ Contributions are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) first.
 ```text
 src/TaskTracker.Api/      Web API
 tests/TaskTracker.Tests/  xUnit tests
-site/                     GitHub Pages project page
-docs/                     Learning notes (Bulgarian)
+site/                     Demo mode for GitHub Pages
+docs/                     Architecture, credits
 .github/                  Workflows, Dependabot, PR template
 ```
 

@@ -4,7 +4,7 @@ using TaskTracker.Api.Validation;
 
 namespace TaskTracker.Api.Models;
 
-// Request DTOs: what the client is allowed to send. Id and CreatedAt are not part of them.
+// What a client may send. Server-managed properties such as id and createdAt are not part of it.
 // In POST and PUT an omitted priority means Medium and omitted tags mean none.
 public record CreateTaskRequest
 {
