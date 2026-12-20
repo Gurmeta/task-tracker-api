@@ -25,12 +25,25 @@ public class EfTaskStore(AppDbContext db) : ITaskStore
         var overdue = await db.Tasks.AsNoTracking()
             .CountAsync(t => t.DueDate < now && t.Status != TaskItemStatus.Done, ct);
 
+        var byPriority = await db.Tasks.AsNoTracking()
+            .GroupBy(t => t.Priority)
+            .Select(g => new { Priority = g.Key, Count = g.Count() })
+            .ToListAsync(ct);
+
+        int PriorityCount(TaskPriority priority) =>
+            byPriority.FirstOrDefault(x => x.Priority == priority)?.Count ?? 0;
+
         return new TaskStats(
             byStatus.Sum(x => x.Count),
             Count(TaskItemStatus.Todo),
             Count(TaskItemStatus.InProgress),
             Count(TaskItemStatus.Done),
-            overdue);
+            overdue,
+            new PriorityCounts(
+                PriorityCount(TaskPriority.Low),
+                PriorityCount(TaskPriority.Medium),
+                PriorityCount(TaskPriority.High),
+                PriorityCount(TaskPriority.Critical)));
     }
 
     private IQueryable<TaskItem> Filter(TaskQuery q)
@@ -49,7 +62,27 @@ public class EfTaskStore(AppDbContext db) : ITaskStore
             var pattern = $"%{EscapeLike(q.Search.Trim())}%";
             query = query.Where(t =>
                 EF.Functions.Like(t.Title, pattern, "\\") ||
-                (t.Description != null && EF.Functions.Like(t.Description, pattern, "\\")));
+                (t.Description != null && EF.Functions.Like(t.Description, pattern, "\\")) ||
+                (t.Assignee != null && EF.Functions.Like(t.Assignee, pattern, "\\")) ||
+                t.Tags.Any(tag => EF.Functions.Like(tag, pattern, "\\")));
+        }
+
+        if (q.Priority is { } priority)
+        {
+            query = query.Where(t => t.Priority == priority);
+        }
+
+        if (!string.IsNullOrWhiteSpace(q.Tag))
+        {
+            var tag = q.Tag.Trim().ToLowerInvariant(); // tags are stored in lower case
+            query = query.Where(t => t.Tags.Contains(tag));
+        }
+
+        if (!string.IsNullOrWhiteSpace(q.Assignee))
+        {
+            // LIKE without wildcards: equality that ignores ASCII case.
+            var assignee = EscapeLike(q.Assignee.Trim());
+            query = query.Where(t => t.Assignee != null && EF.Functions.Like(t.Assignee, assignee, "\\"));
         }
 
         if (q.Overdue)
@@ -63,6 +96,11 @@ public class EfTaskStore(AppDbContext db) : ITaskStore
             query = query.Where(t => t.DueDate < dueBefore);
         }
 
+        if (q.DueAfter is { } dueAfter)
+        {
+            query = query.Where(t => t.DueDate > dueAfter);
+        }
+
         return query;
     }
 
@@ -71,6 +109,11 @@ public class EfTaskStore(AppDbContext db) : ITaskStore
     {
         (TaskSortField.CreatedAt, false) => query.OrderBy(t => t.CreatedAt).ThenBy(t => t.Id),
         (TaskSortField.CreatedAt, true) => query.OrderByDescending(t => t.CreatedAt).ThenBy(t => t.Id),
+        // A task that was never changed counts as updated when it was created.
+        (TaskSortField.UpdatedAt, false) => query.OrderBy(t => t.UpdatedAt ?? t.CreatedAt).ThenBy(t => t.Id),
+        (TaskSortField.UpdatedAt, true) => query.OrderByDescending(t => t.UpdatedAt ?? t.CreatedAt).ThenBy(t => t.Id),
+        (TaskSortField.Priority, false) => query.OrderBy(t => t.Priority).ThenBy(t => t.Id),
+        (TaskSortField.Priority, true) => query.OrderByDescending(t => t.Priority).ThenBy(t => t.Id),
         (TaskSortField.DueDate, false) => query.OrderBy(t => t.DueDate == null).ThenBy(t => t.DueDate).ThenBy(t => t.Id),
         (TaskSortField.DueDate, true) => query.OrderBy(t => t.DueDate == null).ThenByDescending(t => t.DueDate).ThenBy(t => t.Id),
         (TaskSortField.Title, false) => query.OrderBy(t => t.Title).ThenBy(t => t.Id),
@@ -94,8 +137,7 @@ public class EfTaskStore(AppDbContext db) : ITaskStore
         return task;
     }
 
-    public async Task<TaskItem?> UpdateAsync(
-        int id, string title, string? description, TaskItemStatus status, DateTime? dueDate, CancellationToken ct)
+    public async Task<TaskItem?> UpdateAsync(int id, Action<TaskItem> change, CancellationToken ct)
     {
         var task = await db.Tasks.FirstOrDefaultAsync(t => t.Id == id, ct);
         if (task is null)
@@ -103,45 +145,26 @@ public class EfTaskStore(AppDbContext db) : ITaskStore
             return null;
         }
 
-        task.Title = title;
-        task.Description = description;
-        task.DueDate = dueDate;
-        Apply(task, status);
+        var previousStatus = task.Status;
+        change(task);
+        Touch(task, previousStatus);
         await db.SaveChangesAsync(ct);
         return task;
     }
 
-    public async Task<TaskItem?> PatchAsync(
-        int id, string? title, string? description, TaskItemStatus? status, DateTime? dueDate, CancellationToken ct)
-    {
-        var task = await db.Tasks.FirstOrDefaultAsync(t => t.Id == id, ct);
-        if (task is null)
-        {
-            return null;
-        }
-
-        task.Title = title ?? task.Title;
-        task.Description = description ?? task.Description;
-        task.DueDate = dueDate ?? task.DueDate;
-        Apply(task, status ?? task.Status);
-        await db.SaveChangesAsync(ct);
-        return task;
-    }
-
-    // Sets the status together with the timestamps that depend on it.
-    private static void Apply(TaskItem task, TaskItemStatus status)
+    // Sets the timestamps that follow from a change.
+    private static void Touch(TaskItem task, TaskItemStatus previousStatus)
     {
         var now = DateTime.UtcNow;
-        if (status == TaskItemStatus.Done && task.Status != TaskItemStatus.Done)
-        {
-            task.CompletedAt = now;
-        }
-        else if (status != TaskItemStatus.Done)
+        if (task.Status != TaskItemStatus.Done)
         {
             task.CompletedAt = null;
         }
+        else if (previousStatus != TaskItemStatus.Done)
+        {
+            task.CompletedAt = now;
+        }
 
-        task.Status = status;
         task.UpdatedAt = now;
     }
 

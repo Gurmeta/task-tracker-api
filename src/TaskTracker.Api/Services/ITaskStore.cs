@@ -9,9 +9,9 @@ public interface ITaskStore
     Task<TaskStats> GetStatsAsync(CancellationToken ct);
     Task<TaskItem?> GetByIdAsync(int id, CancellationToken ct);
     Task<TaskItem> AddAsync(TaskItem task, CancellationToken ct);
-    Task<TaskItem?> UpdateAsync(
-        int id, string title, string? description, TaskItemStatus status, DateTime? dueDate, CancellationToken ct);
-    Task<TaskItem?> PatchAsync(
-        int id, string? title, string? description, TaskItemStatus? status, DateTime? dueDate, CancellationToken ct);
+
+    // Loads the task, lets the caller change it and saves it. Returns null if it does not exist.
+    // The store itself looks after UpdatedAt and CompletedAt.
+    Task<TaskItem?> UpdateAsync(int id, Action<TaskItem> change, CancellationToken ct);
     Task<bool> DeleteAsync(int id, CancellationToken ct);
 }

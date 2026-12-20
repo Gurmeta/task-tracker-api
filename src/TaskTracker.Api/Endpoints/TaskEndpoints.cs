@@ -7,82 +7,50 @@ namespace TaskTracker.Api.Endpoints;
 
 public static class TaskEndpoints
 {
-    // A list never returns an unbounded number of rows, however large the table grows.
-    private const int DefaultLimit = 100;
-    private const int MaxLimit = 500;
-    private const int MaxSearchLength = 100;
-
     // Task requests are tiny (a title and a description). Anything bigger is rejected with 413.
     private const long MaxRequestBodyBytes = 64 * 1024;
 
     // Extension method: lets Program.cs call app.MapTaskEndpoints().
     public static IEndpointRouteBuilder MapTaskEndpoints(this IEndpointRouteBuilder routes)
     {
-        var group = routes.MapGroup("/tasks")
+        MapTasks(routes, "/api/v1/tasks");
+
+        // The original address keeps working for existing clients. It is left out of the
+        // OpenAPI document, so new clients only find the versioned one.
+        MapTasks(routes, "/tasks").ExcludeFromDescription();
+
+        return routes;
+    }
+
+    private static RouteGroupBuilder MapTasks(IEndpointRouteBuilder routes, string prefix)
+    {
+        var group = routes.MapGroup(prefix)
             .WithTags("Tasks")
             .WithMetadata(new RequestSizeLimitAttribute(MaxRequestBodyBytes));
 
         // GET /tasks?status=Done&search=docs&overdue=true&sort=dueDate&order=desc&limit=20&offset=40
         group.MapGet("/", async (
-            TaskItemStatus? status, string? search, bool? overdue, DateTime? dueBefore,
-            string? sort, string? order, int? limit, int? offset,
-            HttpContext http, ITaskStore store, CancellationToken ct) =>
+            [AsParameters] TaskListParameters parameters, HttpContext http, ITaskStore store, CancellationToken ct) =>
         {
-            var pageLimit = limit ?? DefaultLimit;
-            var pageOffset = offset ?? 0;
-
-            var errors = new Dictionary<string, string[]>();
-            if (pageLimit is < 1 or > MaxLimit)
-            {
-                errors["limit"] = [$"limit must be between 1 and {MaxLimit}."];
-            }
-            if (pageOffset < 0)
-            {
-                errors["offset"] = ["offset must be 0 or greater."];
-            }
-
-            var sortField = TaskSortField.Id;
-            if (sort is not null && !Enum.TryParse(sort, ignoreCase: true, out sortField))
-            {
-                errors["sort"] = ["sort must be one of: id, createdAt, dueDate, title."];
-            }
-
-            var descending = false;
-            if (order is not null)
-            {
-                if (order.Equals("desc", StringComparison.OrdinalIgnoreCase)) descending = true;
-                else if (!order.Equals("asc", StringComparison.OrdinalIgnoreCase)) errors["order"] = ["order must be asc or desc."];
-            }
-
-            if (search is { Length: > MaxSearchLength })
-            {
-                errors["search"] = [$"search must be at most {MaxSearchLength} characters."];
-            }
-            if (errors.Count > 0)
+            if (!parameters.TryBuildQuery(out var query, out var errors))
             {
                 return Results.ValidationProblem(errors);
             }
-
-            var query = new TaskQuery(
-                status, search, overdue ?? false, dueBefore, sortField, descending, pageLimit, pageOffset);
 
             // The total lets a client know whether there are more pages to ask for.
             http.Response.Headers["X-Total-Count"] = (await store.CountAsync(query, ct)).ToString();
             return Results.Ok(await store.GetAllAsync(query, ct));
         })
-            .WithSummary($"List tasks: filter, search, sort and page (up to {MaxLimit} per page)")
+            .WithSummary($"List tasks: filter, search, sort and page (up to {TaskListParameters.MaxLimit} per page)")
             .WithDescription(
-                $"Returns at most `limit` tasks (default {DefaultLimit}, maximum {MaxLimit}) starting after `offset` tasks. " +
-                "Filters: `status`, `search` (title or description, case-insensitive), `overdue=true` (past due date and not Done), " +
-                "`dueBefore`. Sorting: `sort` = id (default), createdAt, dueDate, title and `order` = asc (default) or desc. " +
-                "Tasks without a due date always come last when sorting by dueDate. " +
+                "All filters can be combined. Tasks without a due date always come last when sorting by dueDate. " +
                 "The `X-Total-Count` response header has the total number of matching tasks.")
             .Produces<IReadOnlyList<TaskItem>>(StatusCodes.Status200OK)
             .ProducesValidationProblem();
 
         group.MapGet("/stats", async (ITaskStore store, CancellationToken ct) =>
             Results.Ok(await store.GetStatsAsync(ct)))
-            .WithSummary("Task counts by status and the number of overdue tasks")
+            .WithSummary("Task counts by status and priority, and the number of overdue tasks")
             .Produces<TaskStats>(StatusCodes.Status200OK);
 
         group.MapGet("/{id:int}", async (int id, ITaskStore store, CancellationToken ct) =>
@@ -105,9 +73,12 @@ public static class TaskEndpoints
             {
                 Title = request.Title!.Trim(),
                 Description = request.Description?.Trim(),
-                DueDate = request.DueDate
+                DueDate = request.DueDate,
+                Priority = request.Priority ?? TaskPriority.Medium,
+                Tags = TagListAttribute.Normalize(request.Tags),
+                Assignee = NullIfBlank(request.Assignee)
             }, ct);
-            return Results.Created($"/tasks/{created.Id}", created);
+            return Results.Created($"{prefix}/{created.Id}", created);
         })
             .WithSummary("Create a task")
             .Produces<TaskItem>(StatusCodes.Status201Created)
@@ -120,8 +91,16 @@ public static class TaskEndpoints
                 return Results.ValidationProblem(errors);
             }
 
-            var updated = await store.UpdateAsync(
-                id, request.Title!.Trim(), request.Description?.Trim(), request.Status!.Value, request.DueDate, ct);
+            var updated = await store.UpdateAsync(id, task =>
+            {
+                task.Title = request.Title!.Trim();
+                task.Description = request.Description?.Trim();
+                task.Status = request.Status!.Value;
+                task.DueDate = request.DueDate;
+                task.Priority = request.Priority ?? TaskPriority.Medium;
+                task.Tags = TagListAttribute.Normalize(request.Tags);
+                task.Assignee = NullIfBlank(request.Assignee);
+            }, ct);
             return updated is null ? TaskNotFound(id) : Results.Ok(updated);
         })
             .WithSummary("Replace a task")
@@ -145,16 +124,25 @@ public static class TaskEndpoints
                 });
             }
 
-            if (title is null && request.Description is null && request.Status is null && request.DueDate is null)
+            if (title is null && request.Description is null && request.Status is null && request.DueDate is null
+                && request.Priority is null && request.Tags is null && request.Assignee is null)
             {
                 return Results.ValidationProblem(new Dictionary<string, string[]>
                 {
-                    [""] = ["Send at least one of: title, description, status, dueDate."]
+                    [""] = ["Send at least one of: title, description, status, dueDate, priority, tags, assignee."]
                 });
             }
 
-            var patched = await store.PatchAsync(
-                id, title, request.Description?.Trim(), request.Status, request.DueDate, ct);
+            var patched = await store.UpdateAsync(id, task =>
+            {
+                task.Title = title ?? task.Title;
+                task.Description = request.Description?.Trim() ?? task.Description;
+                task.Status = request.Status ?? task.Status;
+                task.DueDate = request.DueDate ?? task.DueDate;
+                task.Priority = request.Priority ?? task.Priority;
+                task.Tags = request.Tags is null ? task.Tags : TagListAttribute.Normalize(request.Tags);
+                task.Assignee = request.Assignee is null ? task.Assignee : NullIfBlank(request.Assignee);
+            }, ct);
             return patched is null ? TaskNotFound(id) : Results.Ok(patched);
         })
             .WithSummary("Change only the properties that are sent")
@@ -168,8 +156,10 @@ public static class TaskEndpoints
             .Produces(StatusCodes.Status204NoContent)
             .ProducesProblem(StatusCodes.Status404NotFound);
 
-        return routes;
+        return group;
     }
+
+    private static string? NullIfBlank(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
     // Same error format (RFC 9457 problem details) as the validation errors, so every
     // error response has a JSON body that says what went wrong.

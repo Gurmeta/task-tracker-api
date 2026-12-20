@@ -24,6 +24,12 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
 
             // Store the status as text ("Done") instead of a number, so the table is readable.
             entity.Property(t => t.Status).HasConversion<string>().HasMaxLength(20);
+
+            // Priority stays a number, because it is sorted by urgency and not alphabetically.
+            entity.Property(t => t.Assignee).HasMaxLength(64);
+
+            // Tags is a List<string>: EF Core stores it as a JSON array in one text column
+            // and can still search inside it.
         });
     }
 }

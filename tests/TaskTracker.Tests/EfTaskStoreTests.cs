@@ -43,8 +43,7 @@ public class EfTaskStoreTests : IDisposable
     [Fact]
     public async Task Update_MissingTask_ReturnsNull()
     {
-        var result = await _store.UpdateAsync(
-            999, "x", null, TaskItemStatus.Done, null, CancellationToken.None);
+        var result = await _store.UpdateAsync(999, t => t.Title = "x", CancellationToken.None);
 
         Assert.Null(result);
     }
