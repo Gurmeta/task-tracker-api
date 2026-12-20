@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="silver">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Task Tracker API</title>
+  <meta name="description" content="A task management REST API with a web console, built with .NET 10.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232f6fd0'/%3E%3Cpath d='M8 17l5 5 11-12' fill='none' stroke='white' stroke-width='3.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="landing.css">
+  <script src="landing.js" defer></script>
+</head>
+<body>
+  <canvas id="waves" aria-hidden="true"></canvas>
+
+  <header class="top">
+    <span class="brand">TaskTracker</span>
+    <div class="status">
+      <time id="clock"></time>
+      <button type="button" id="sound" class="pill" aria-pressed="false">Sound off</button>
+      <button type="button" id="theme" class="switch" role="switch" aria-checked="false" aria-label="XMB Blue theme">
+        <span>Silver</span><i aria-hidden="true"></i><span>Blue</span>
+      </button>
+    </div>
+  </header>
+
+  <main>
+    <section class="intro">
+      <p class="kicker">REST API 2.0 · .NET 10 · OpenAPI 3.1</p>
+      <h1>Precision task management</h1>
+      <p class="lead">Tasks, accounts, signed webhooks and live observability, with a web console on top.</p>
+      <p class="actions">
+        <a class="gloss primary" href="demo/">Open the live demo</a>
+        <a class="gloss" href="https://github.com/Gurmeta/task-tracker-api">View the source</a>
+      </p>
+    </section>
+
+    <nav class="xmb" id="categories" role="tablist" aria-label="Sections"></nav>
+
+    <section class="stage" id="stage" role="tabpanel">
+      <ul class="items" id="items"></ul>
+      <article class="detail" id="detail" aria-live="polite"></article>
+    </section>
+
+    <p class="hint">Use <kbd>←</kbd> <kbd>→</kbd> for sections and <kbd>↑</kbd> <kbd>↓</kbd> for items.</p>
+    <noscript><p class="hint">This page needs JavaScript. See the <a href="https://github.com/Gurmeta/task-tracker-api#readme">README</a> instead.</p></noscript>
+  </main>
+
+  <footer>
+    <span>MIT License</span>
+    <span>Look inspired by 2010 Japanese consumer technology. Not affiliated with Sony.</span>
+  </footer>
+</body>
+</html>

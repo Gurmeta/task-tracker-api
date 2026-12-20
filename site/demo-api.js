@@ -315,11 +315,12 @@
   };
 
   document.addEventListener("DOMContentLoaded", () => {
-    const badge = document.createElement("div");
-    badge.textContent = "Demo – sample data";
+    const badge = document.createElement("a");
+    badge.textContent = "Demo – sample data · Home";
+    badge.href = "../";
     Object.assign(badge.style, {
       position: "fixed", left: "16px", bottom: "16px", zIndex: "50", padding: "6px 12px",
-      borderRadius: "999px", background: "#1f2a44", color: "#fff", font: "600 12px/1.4 system-ui, sans-serif",
+      borderRadius: "999px", background: "#1f2a44", color: "#fff", textDecoration: "none", font: "600 12px/1.4 system-ui, sans-serif",
     });
     document.body.appendChild(badge);
     // These addresses only exist on a running server.
