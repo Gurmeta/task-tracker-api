@@ -1132,3 +1132,6 @@ html[data-theme="graphite"] .m-PATCH { color: #c4a6f7; }
     animation-duration: 0.01ms !important;
   }
 }
+
+/* A signing secret is one long word. */
+#wh-secret { overflow-wrap: anywhere; }
