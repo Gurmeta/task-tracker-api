@@ -72,19 +72,23 @@ catch (SqliteException ex)
 app.UseMiddleware<CorrelationMiddleware>();
 app.UseSecurityHeaders();
 
-if (app.Environment.IsDevelopment())
-{
-    app.MapOpenApi();
-}
-else
+if (!app.Environment.IsDevelopment())
 {
     // Unhandled exceptions become a generic 500 problem details body; no stack trace leaks.
     app.UseExceptionHandler();
 }
 
 app.UseStatusCodePages();
+
+// The web console. Its files are served before routing and rate limiting, so loading
+// the page does not use up the client's request allowance.
+app.UseDefaultFiles();
+app.UseStaticFiles();
+app.UseRouting();
 app.UseRateLimiter();
 
+// The API description is public: the console's API Explorer is built from it.
+app.MapOpenApi();
 app.MapObservability();
 app.MapVersionEndpoint();
 app.MapTaskEndpoints();

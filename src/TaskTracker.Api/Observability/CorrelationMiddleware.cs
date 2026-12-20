@@ -19,7 +19,7 @@ public sealed partial class CorrelationMiddleware(RequestDelegate next, ILogger<
     [GeneratedRegex(@"\A[a-zA-Z0-9._-]{1,64}\z")]
     private static partial Regex SafeId { get; }
 
-    public async Task InvokeAsync(HttpContext context, CorrelationContext correlation)
+    public async Task InvokeAsync(HttpContext context, CorrelationContext correlation, RequestStatistics statistics)
     {
         var incoming = context.Request.Headers[HeaderName].ToString();
         var id = SafeId.IsMatch(incoming)
@@ -42,12 +42,17 @@ public sealed partial class CorrelationMiddleware(RequestDelegate next, ILogger<
         if (!context.Request.Path.StartsWithSegments("/health") && !context.Request.Path.StartsWithSegments("/metrics"))
         {
             // ToUriComponent keeps the path percent-encoded, so it cannot contain line breaks.
-            LogRequest(
-                context.Request.Method,
-                context.Request.Path.ToUriComponent(),
-                context.Response.StatusCode,
-                Stopwatch.GetElapsedTime(started).TotalMilliseconds,
-                id);
+            var path = context.Request.Path.ToUriComponent();
+            var elapsed = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+            LogRequest(context.Request.Method, path, context.Response.StatusCode, elapsed, id);
+
+            // Static files of the console have no endpoint and would hide the API traffic.
+            if (context.GetEndpoint() is not null)
+            {
+                statistics.Record(new RequestEntry(
+                    DateTime.UtcNow, context.Request.Method, path, context.Response.StatusCode,
+                    Math.Round(elapsed, 2), id));
+            }
         }
     }
 

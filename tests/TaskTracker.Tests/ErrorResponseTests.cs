@@ -1,7 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
-using Microsoft.AspNetCore.Hosting;
 
 namespace TaskTracker.Tests;
 
@@ -83,17 +82,5 @@ public class ErrorResponseTests : IDisposable
         var content = new StringContent("title=x", System.Text.Encoding.UTF8, "text/plain");
 
         await ReadProblemAsync(await _client.PostAsync("/tasks", content), HttpStatusCode.UnsupportedMediaType);
-    }
-
-    [Fact]
-    public async Task OpenApiDocument_IsNotExposedInProduction()
-    {
-        // The container runs in Production, so the README promises the document is not served there.
-        using var production = _factory.WithWebHostBuilder(b => b.UseEnvironment("Production"));
-        using var client = production.CreateClient();
-
-        var response = await client.GetAsync("/openapi/v1.json");
-
-        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
     }
 }

@@ -10,6 +10,7 @@ public static class ObservabilityExtensions
     public static IServiceCollection AddObservability(this IServiceCollection services)
     {
         services.AddScoped<CorrelationContext>();
+        services.AddSingleton<RequestStatistics>();
         services.AddSingleton<TaskMetrics>();
         services.AddHealthChecks().AddCheck<DatabaseHealthCheck>("database", tags: [ReadyTag]);
         services.AddOpenTelemetry().WithMetrics(metrics => metrics
@@ -33,6 +34,11 @@ public static class ObservabilityExtensions
             .DisableRateLimiting();
 
         routes.MapPrometheusScrapingEndpoint("/metrics").DisableRateLimiting();
+
+        // The same traffic in a small JSON form, for the Metrics view of the web console.
+        routes.MapGet("/api/v1/metrics/summary", (RequestStatistics statistics) => statistics.Summarize())
+            .WithTags("Meta")
+            .WithSummary("Recent request statistics of this instance");
         return routes;
     }
 }
