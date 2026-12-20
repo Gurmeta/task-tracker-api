@@ -4,9 +4,14 @@ using Microsoft.EntityFrameworkCore;
 using TaskTracker.Api;
 using TaskTracker.Api.Data;
 using TaskTracker.Api.Endpoints;
+using TaskTracker.Api.Observability;
+using TaskTracker.Api.Security;
 using TaskTracker.Api.Services;
 
 var builder = WebApplication.CreateBuilder(args);
+
+// Do not advertise the server software.
+builder.WebHost.ConfigureKestrel(options => options.AddServerHeader = false);
 
 // The OpenAPI document reports the same version as GET /version.
 // ASP.NET adds the address the app was started on (for example http://localhost:5000),
@@ -30,11 +35,15 @@ builder.Services.ConfigureHttpJsonOptions(options =>
 var connectionString = builder.Configuration.GetConnectionString("Default")
     ?? throw new InvalidOperationException("Connection string 'Default' is not configured.");
 
-builder.Services.AddHealthChecks();
+// Correlation ids, metrics and health checks.
+builder.Services.AddObservability();
+builder.Services.AddClientRateLimiting(builder.Configuration);
 
 // Error responses (404, malformed JSON, unknown status filter, unexpected failures) get a
-// problem details JSON body instead of an empty one.
-builder.Services.AddProblemDetails();
+// problem details JSON body instead of an empty one. The correlation id in it leads to the logs.
+builder.Services.AddProblemDetails(options => options.CustomizeProblemDetails = context =>
+    context.ProblemDetails.Extensions["correlationId"] =
+        context.HttpContext.RequestServices.GetRequiredService<CorrelationContext>().Id);
 
 // Scoped: one DbContext and one store per HTTP request.
 builder.Services.AddDbContext<AppDbContext>(options => options.UseSqlite(connectionString));
@@ -59,6 +68,10 @@ catch (SqliteException ex)
     return 1;
 }
 
+// First, so that every response has the headers and every request is logged.
+app.UseMiddleware<CorrelationMiddleware>();
+app.UseSecurityHeaders();
+
 if (app.Environment.IsDevelopment())
 {
     app.MapOpenApi();
@@ -70,10 +83,9 @@ else
 }
 
 app.UseStatusCodePages();
+app.UseRateLimiter();
 
-// Liveness probe for Docker, Kubernetes and load balancers: 200 means the process is up.
-app.MapHealthChecks("/health");
-
+app.MapObservability();
 app.MapVersionEndpoint();
 app.MapTaskEndpoints();
 

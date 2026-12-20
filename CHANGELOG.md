@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-20
+
+### Added
+
+- Versioned address `/api/v1/tasks`. `/tasks` keeps working, but is no longer part of the OpenAPI document.
+- Tasks have `priority` (`Low`, `Medium`, `High`, `Critical`), `tags`, `assignee`, `version` and `deletedAt`.
+- `GET /tasks` filters by `priority`, `tag`, `assignee` and `dueAfter`, and sorts by `updatedAt` and `priority`. `search` also looks in tags and assignees.
+- Cursor paging with `cursor` and the `X-Next-Cursor` header. Unlike `offset`, it does not skip or repeat tasks when the list changes.
+- Optimistic concurrency: responses have an `ETag`, and changes with an outdated `If-Match` are rejected with `412`.
+- Safe retries of `POST /tasks` with an `Idempotency-Key`.
+- `POST /tasks/{id}/restore` and `includeDeleted=true` for deleted tasks.
+- `PATCH /tasks/bulk` and `DELETE /tasks/bulk` for up to 100 tasks at once.
+- `GET /tasks/{id}/history` and `GET /api/v1/events` with the changed fields of every change.
+- `GET /health/live`, `GET /health/ready` (checks the database) and `GET /metrics` (Prometheus format, OpenTelemetry).
+- `X-Correlation-Id` on every response, in error bodies, in the history and in the new request log.
+- Rate limiting per client address, 300 requests per minute by default (`RateLimiting__PermitLimit`, `0` turns it off).
+- Security response headers.
+
+### Changed
+
+- `DELETE /tasks/{id}` hides the task instead of removing it. Use `?permanent=true` to remove it for good, together with its history.
+- `GET /tasks/stats` also returns `byPriority` and `deleted`.
+- Numbers that are not a known field are rejected in `sort`.
+- Updated NuGet packages and workflow actions.
+
+### Upgrading
+
+Two migrations run at the first start. Existing tasks keep their data and get priority `Medium`, no tags and version 1.
+Back up the `/data` volume first. Going back to 1.2.0 with the upgraded database is not supported: that version
+does not know about soft delete and would show deleted tasks again.
+
 ## [1.2.0] - 2026-11-01
 
 ### Added
@@ -76,7 +107,8 @@ First stable release.
 - Release workflow that publishes versioned images and a GitHub Release when a `v*` tag is pushed.
 - Dependabot updates for NuGet packages and GitHub Actions.
 
-[Unreleased]: https://github.com/Gurmeta/task-tracker-api/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/Gurmeta/task-tracker-api/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/Gurmeta/task-tracker-api/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/Gurmeta/task-tracker-api/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/Gurmeta/task-tracker-api/compare/v1.0.1...v1.1.0
 [1.0.1]: https://github.com/Gurmeta/task-tracker-api/compare/v1.0.0...v1.0.1

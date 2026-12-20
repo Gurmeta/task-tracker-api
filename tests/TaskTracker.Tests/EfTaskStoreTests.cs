@@ -1,7 +1,9 @@
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using TaskTracker.Api.Data;
 using TaskTracker.Api.Models;
+using TaskTracker.Api.Observability;
 using TaskTracker.Api.Services;
 
 namespace TaskTracker.Tests;
@@ -11,6 +13,8 @@ namespace TaskTracker.Tests;
 public class EfTaskStoreTests : IDisposable
 {
     private readonly SqliteConnection _connection = new("Data Source=:memory:");
+    private readonly ServiceProvider _services =
+        new ServiceCollection().AddMetrics().AddSingleton<TaskMetrics>().BuildServiceProvider();
     private readonly AppDbContext _db;
     private readonly EfTaskStore _store;
 
@@ -19,13 +23,14 @@ public class EfTaskStoreTests : IDisposable
         _connection.Open();
         _db = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>().UseSqlite(_connection).Options);
         _db.Database.Migrate(); // also proves the migrations apply cleanly to an empty database
-        _store = new EfTaskStore(_db);
+        _store = new EfTaskStore(_db, new CorrelationContext(), _services.GetRequiredService<TaskMetrics>());
     }
 
     public void Dispose()
     {
         _db.Dispose();
         _connection.Dispose();
+        _services.Dispose();
     }
 
     [Fact]
@@ -41,27 +46,44 @@ public class EfTaskStoreTests : IDisposable
     }
 
     [Fact]
-    public async Task Update_MissingTask_ReturnsNull()
+    public async Task Update_MissingTask_ReturnsNotFound()
     {
-        var result = await _store.UpdateAsync(
-            999, "x", null, TaskItemStatus.Done, null, CancellationToken.None);
+        var result = await _store.UpdateAsync(999, t => t.Title = "x", null, CancellationToken.None);
 
-        Assert.Null(result);
+        Assert.Equal(ChangeOutcome.NotFound, result.Outcome);
     }
 
     [Fact]
-    public async Task Delete_MissingTask_ReturnsFalse()
+    public async Task Delete_MissingTask_ReturnsNotFound()
     {
-        Assert.False(await _store.DeleteAsync(999, CancellationToken.None));
+        var result = await _store.DeleteAsync(999, permanent: false, null, CancellationToken.None);
+
+        Assert.Equal(ChangeOutcome.NotFound, result.Outcome);
     }
 
-    [Fact]
-    public async Task Delete_ExistingTask_ReturnsTrueAndRemovesIt()
+    [Theory]
+    [InlineData(false, 1)] // hidden, but still in the table
+    [InlineData(true, 0)]
+    public async Task Delete_HidesTheTaskAndOnlyPermanentRemovesTheRow(bool permanent, int rowsLeft)
     {
         var task = await _store.AddAsync(new TaskItem { Title = "temp" }, CancellationToken.None);
 
-        Assert.True(await _store.DeleteAsync(task.Id, CancellationToken.None));
+        await _store.DeleteAsync(task.Id, permanent, null, CancellationToken.None);
+
         Assert.Null(await _store.GetByIdAsync(task.Id, CancellationToken.None));
+        Assert.Equal(rowsLeft, await _db.Tasks.IgnoreQueryFilters().CountAsync());
+    }
+
+    [Fact]
+    public async Task VersionIsAConcurrencyToken()
+    {
+        var task = await _store.AddAsync(new TaskItem { Title = "x" }, CancellationToken.None);
+
+        // Somebody else changes the row after this context has loaded it.
+        await _db.Database.ExecuteSqlAsync($"UPDATE Tasks SET Version = 7 WHERE Id = {task.Id}");
+        task.Title = "would overwrite the other change";
+
+        await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => _db.SaveChangesAsync());
     }
 
     [Fact]

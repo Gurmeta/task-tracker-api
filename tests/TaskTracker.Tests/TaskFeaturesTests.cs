@@ -200,7 +200,7 @@ public class TaskFeaturesTests : IDisposable
 
         var stats = (await _client.GetFromJsonAsync<TaskStats>("/tasks/stats", Json))!;
 
-        Assert.Equal(new TaskStats(Total: 3, Todo: 1, InProgress: 1, Done: 1, Overdue: 1), stats);
+        Assert.Equal(new TaskStats(Total: 3, Todo: 1, InProgress: 1, Done: 1, Overdue: 1, new PriorityCounts(0, 3, 0, 0)), stats);
     }
 
     [Fact]
@@ -208,6 +208,6 @@ public class TaskFeaturesTests : IDisposable
     {
         var stats = (await _client.GetFromJsonAsync<TaskStats>("/tasks/stats", Json))!;
 
-        Assert.Equal(new TaskStats(0, 0, 0, 0, 0), stats);
+        Assert.Equal(new TaskStats(0, 0, 0, 0, 0, new PriorityCounts(0, 0, 0, 0)), stats);
     }
 }

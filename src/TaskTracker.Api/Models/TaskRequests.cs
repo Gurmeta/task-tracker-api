@@ -1,8 +1,10 @@
 using System.ComponentModel.DataAnnotations;
+using TaskTracker.Api.Validation;
 
 namespace TaskTracker.Api.Models;
 
 // Request DTOs: what the client is allowed to send. Id and CreatedAt are not part of them.
+// In POST and PUT an omitted priority means Medium and omitted tags mean none.
 public record CreateTaskRequest
 {
     [Required, StringLength(100)]
@@ -12,6 +14,14 @@ public record CreateTaskRequest
     public string? Description { get; init; }
 
     public DateTime? DueDate { get; init; }
+
+    public TaskPriority? Priority { get; init; }
+
+    [TagList]
+    public List<string>? Tags { get; init; }
+
+    [StringLength(64)]
+    public string? Assignee { get; init; }
 }
 
 public record UpdateTaskRequest
@@ -27,6 +37,14 @@ public record UpdateTaskRequest
     public TaskItemStatus? Status { get; init; }
 
     public DateTime? DueDate { get; init; }
+
+    public TaskPriority? Priority { get; init; }
+
+    [TagList]
+    public List<string>? Tags { get; init; }
+
+    [StringLength(64)]
+    public string? Assignee { get; init; }
 }
 
 // Partial update: only the properties present in the JSON body are changed.
@@ -42,4 +60,12 @@ public record PatchTaskRequest
     public TaskItemStatus? Status { get; init; }
 
     public DateTime? DueDate { get; init; }
+
+    public TaskPriority? Priority { get; init; }
+
+    [TagList]
+    public List<string>? Tags { get; init; }
+
+    [StringLength(64)]
+    public string? Assignee { get; init; }
 }

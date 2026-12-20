@@ -21,12 +21,17 @@ public class TaskTrackerFactory : WebApplicationFactory<Program>
 
         if (disposing)
         {
-            // SQLite keeps pooled connections open, which would lock the file on Windows.
-            SqliteConnection.ClearAllPools();
-            foreach (var file in new[] { _dbPath, _dbPath + "-shm", _dbPath + "-wal" })
-            {
-                try { File.Delete(file); } catch (IOException) { /* best-effort cleanup of a temp file */ }
-            }
+            DeleteDatabase();
+        }
+    }
+
+    public void DeleteDatabase()
+    {
+        // SQLite keeps pooled connections open, which would lock the file on Windows.
+        SqliteConnection.ClearAllPools();
+        foreach (var file in new[] { _dbPath, _dbPath + "-shm", _dbPath + "-wal" })
+        {
+            try { File.Delete(file); } catch (IOException) { /* best-effort cleanup of a temp file */ }
         }
     }
 }
