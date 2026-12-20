@@ -50,6 +50,9 @@ public record TaskListParameters
     [FromQuery(Name = "cursor"), Description("X-Next-Cursor of the previous page. Replaces offset; keep sort and order unchanged.")]
     public string? Cursor { get; init; }
 
+    [FromQuery(Name = "includeDeleted"), Description("true: also return soft-deleted tasks.")]
+    public bool? IncludeDeleted { get; init; }
+
     // Checks the values that the type system cannot and builds the query for the store.
     public bool TryBuildQuery(out TaskQuery query, out Dictionary<string, string[]> errors)
     {
@@ -103,7 +106,7 @@ public record TaskListParameters
 
         query = new TaskQuery(
             Status, Search, Overdue ?? false, DueBefore, sort, descending, limit, offset,
-            DueAfter, Priority, Tag, Assignee, cursor);
+            DueAfter, Priority, Tag, Assignee, cursor, IncludeDeleted ?? false);
         return errors.Count == 0;
     }
 }

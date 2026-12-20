@@ -24,8 +24,11 @@ public record TaskQuery(
     TaskPriority? Priority = null,
     string? Tag = null,
     string? Assignee = null,
-    TaskCursor? Cursor = null);
+    TaskCursor? Cursor = null,
+    bool IncludeDeleted = false);
 
 public record PriorityCounts(int Low, int Medium, int High, int Critical);
 
-public record TaskStats(int Total, int Todo, int InProgress, int Done, int Overdue, PriorityCounts ByPriority);
+// Deleted tasks are only counted in Deleted.
+public record TaskStats(
+    int Total, int Todo, int InProgress, int Done, int Overdue, PriorityCounts ByPriority, int Deleted = 0);

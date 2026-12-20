@@ -38,5 +38,7 @@ public class MigrationTests
         Assert.Equal(TaskPriority.Medium, task.Priority);
         Assert.Empty(task.Tags);
         Assert.Null(task.Assignee);
+        Assert.Equal(1, task.Version);
+        Assert.Null(task.DeletedAt);
     }
 }

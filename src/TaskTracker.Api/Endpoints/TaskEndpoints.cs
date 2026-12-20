@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text.Json;
 using Microsoft.AspNetCore.Mvc;
 using TaskTracker.Api.Models;
 using TaskTracker.Api.Services;
@@ -18,6 +20,8 @@ public static class TaskEndpoints
         // The original address keeps working for existing clients. It is left out of the
         // OpenAPI document, so new clients only find the versioned one.
         MapTasks(routes, "/tasks").ExcludeFromDescription();
+
+        routes.MapTaskEvents();
 
         return routes;
     }
@@ -63,23 +67,35 @@ public static class TaskEndpoints
             .WithSummary("Task counts by status and priority, and the number of overdue tasks")
             .Produces<TaskStats>(StatusCodes.Status200OK);
 
-        group.MapGet("/{id:int}", async (int id, ITaskStore store, CancellationToken ct) =>
+        group.MapGet("/{id:int}", async (
+            int id, bool? includeDeleted, HttpContext http, ITaskStore store, CancellationToken ct) =>
         {
-            var task = await store.GetByIdAsync(id, ct);
-            return task is null ? TaskNotFound(id) : Results.Ok(task);
+            var task = await store.GetByIdAsync(id, ct, includeDeleted ?? false);
+            return task is null ? TaskNotFound(id) : OkWithETag(http, task);
         })
             .WithSummary("Get one task")
+            .WithDescription("The `ETag` response header has the version of the task, for use in `If-Match`.")
             .Produces<TaskItem>(StatusCodes.Status200OK)
             .ProducesProblem(StatusCodes.Status404NotFound);
 
-        group.MapPost("/", async (CreateTaskRequest request, ITaskStore store, CancellationToken ct) =>
+        group.MapPost("/", async (
+            CreateTaskRequest request,
+            [FromHeader(Name = "Idempotency-Key")] string? idempotencyKey,
+            HttpContext http, ITaskStore store, CancellationToken ct) =>
         {
             if (!RequestValidator.TryValidate(request, out var errors))
             {
                 return Results.ValidationProblem(errors);
             }
 
-            var created = await store.AddAsync(new TaskItem
+            if (idempotencyKey is not null
+                && (string.IsNullOrWhiteSpace(idempotencyKey) || idempotencyKey.Length > IdempotencyRecord.MaxKeyLength))
+            {
+                return ValidationError(
+                    "Idempotency-Key", $"Idempotency-Key must have 1 to {IdempotencyRecord.MaxKeyLength} characters.");
+            }
+
+            var task = new TaskItem
             {
                 Title = request.Title!.Trim(),
                 Description = request.Description?.Trim(),
@@ -87,21 +103,46 @@ public static class TaskEndpoints
                 Priority = request.Priority ?? TaskPriority.Medium,
                 Tags = TagListAttribute.Normalize(request.Tags),
                 Assignee = NullIfBlank(request.Assignee)
-            }, ct);
-            return Results.Created($"{prefix}/{created.Id}", created);
+            };
+
+            var result = idempotencyKey is null
+                ? new CreateResult(CreateOutcome.Created, await store.AddAsync(task, ct))
+                : await store.AddOnceAsync(task, idempotencyKey, Hash(request), ct);
+
+            if (result.Outcome == CreateOutcome.KeyWasReused)
+            {
+                return Results.Problem(
+                    statusCode: StatusCodes.Status422UnprocessableEntity,
+                    title: "Idempotency-Key was already used",
+                    detail: "This Idempotency-Key belongs to a request with a different body. Use a new key for a new task.");
+            }
+
+            if (result.Outcome == CreateOutcome.Replayed)
+            {
+                http.Response.Headers["X-Idempotency-Replayed"] = "true";
+            }
+
+            http.Response.Headers.ETag = IfMatch.ETag(result.Task!.Version);
+            return Results.Created($"{prefix}/{result.Task.Id}", result.Task);
         })
             .WithSummary("Create a task")
+            .WithDescription(
+                "Send a unique `Idempotency-Key` to make retries safe: for 24 hours the same key and body return " +
+                "the original response, marked with `X-Idempotency-Replayed: true`, instead of a second task.")
             .Produces<TaskItem>(StatusCodes.Status201Created)
-            .ProducesValidationProblem();
+            .ProducesValidationProblem()
+            .ProducesProblem(StatusCodes.Status422UnprocessableEntity);
 
-        group.MapPut("/{id:int}", async (int id, UpdateTaskRequest request, ITaskStore store, CancellationToken ct) =>
+        group.MapPut("/{id:int}", async (
+            int id, UpdateTaskRequest request, [FromHeader(Name = "If-Match")] string? ifMatch,
+            HttpContext http, ITaskStore store, CancellationToken ct) =>
         {
             if (!RequestValidator.TryValidate(request, out var errors))
             {
                 return Results.ValidationProblem(errors);
             }
 
-            var updated = await store.UpdateAsync(id, task =>
+            var result = await store.UpdateAsync(id, task =>
             {
                 task.Title = request.Title!.Trim();
                 task.Description = request.Description?.Trim();
@@ -110,15 +151,21 @@ public static class TaskEndpoints
                 task.Priority = request.Priority ?? TaskPriority.Medium;
                 task.Tags = TagListAttribute.Normalize(request.Tags);
                 task.Assignee = NullIfBlank(request.Assignee);
-            }, ct);
-            return updated is null ? TaskNotFound(id) : Results.Ok(updated);
+            }, IfMatch.Parse(ifMatch), ct);
+            return ToResponse(http, id, result);
         })
             .WithSummary("Replace a task")
+            .WithDescription(
+                "Optional fields that are left out are reset. With `If-Match` the change is made only if the task " +
+                "still has that version; otherwise the answer is `412`.")
             .Produces<TaskItem>(StatusCodes.Status200OK)
             .ProducesValidationProblem()
-            .ProducesProblem(StatusCodes.Status404NotFound);
+            .ProducesProblem(StatusCodes.Status404NotFound)
+            .ProducesProblem(StatusCodes.Status412PreconditionFailed);
 
-        group.MapPatch("/{id:int}", async (int id, PatchTaskRequest request, ITaskStore store, CancellationToken ct) =>
+        group.MapPatch("/{id:int}", async (
+            int id, PatchTaskRequest request, [FromHeader(Name = "If-Match")] string? ifMatch,
+            HttpContext http, ITaskStore store, CancellationToken ct) =>
         {
             if (!RequestValidator.TryValidate(request, out var errors))
             {
@@ -128,22 +175,17 @@ public static class TaskEndpoints
             var title = request.Title?.Trim();
             if (title is { Length: 0 })
             {
-                return Results.ValidationProblem(new Dictionary<string, string[]>
-                {
-                    ["title"] = ["The title cannot be empty."]
-                });
+                return ValidationError("title", "The title cannot be empty.");
             }
 
             if (title is null && request.Description is null && request.Status is null && request.DueDate is null
                 && request.Priority is null && request.Tags is null && request.Assignee is null)
             {
-                return Results.ValidationProblem(new Dictionary<string, string[]>
-                {
-                    [""] = ["Send at least one of: title, description, status, dueDate, priority, tags, assignee."]
-                });
+                return ValidationError(
+                    "", "Send at least one of: title, description, status, dueDate, priority, tags, assignee.");
             }
 
-            var patched = await store.UpdateAsync(id, task =>
+            var result = await store.UpdateAsync(id, task =>
             {
                 task.Title = title ?? task.Title;
                 task.Description = request.Description?.Trim() ?? task.Description;
@@ -152,28 +194,78 @@ public static class TaskEndpoints
                 task.Priority = request.Priority ?? task.Priority;
                 task.Tags = request.Tags is null ? task.Tags : TagListAttribute.Normalize(request.Tags);
                 task.Assignee = request.Assignee is null ? task.Assignee : NullIfBlank(request.Assignee);
-            }, ct);
-            return patched is null ? TaskNotFound(id) : Results.Ok(patched);
+            }, IfMatch.Parse(ifMatch), ct);
+            return ToResponse(http, id, result);
         })
             .WithSummary("Change only the properties that are sent")
+            .WithDescription("Supports `If-Match` in the same way as `PUT`.")
             .Produces<TaskItem>(StatusCodes.Status200OK)
             .ProducesValidationProblem()
-            .ProducesProblem(StatusCodes.Status404NotFound);
+            .ProducesProblem(StatusCodes.Status404NotFound)
+            .ProducesProblem(StatusCodes.Status412PreconditionFailed);
 
-        group.MapDelete("/{id:int}", async (int id, ITaskStore store, CancellationToken ct) =>
-            await store.DeleteAsync(id, ct) ? Results.NoContent() : TaskNotFound(id))
+        group.MapDelete("/{id:int}", async (
+            int id, bool? permanent, [FromHeader(Name = "If-Match")] string? ifMatch,
+            HttpContext http, ITaskStore store, CancellationToken ct) =>
+        {
+            var result = await store.DeleteAsync(id, permanent ?? false, IfMatch.Parse(ifMatch), ct);
+            return result.Outcome == ChangeOutcome.Done ? Results.NoContent() : ToResponse(http, id, result);
+        })
             .WithSummary("Delete a task")
+            .WithDescription(
+                "The task can be restored later. `permanent=true` removes it for good, together with its history; " +
+                "that also works for a task that is already deleted.")
             .Produces(StatusCodes.Status204NoContent)
-            .ProducesProblem(StatusCodes.Status404NotFound);
+            .ProducesProblem(StatusCodes.Status404NotFound)
+            .ProducesProblem(StatusCodes.Status412PreconditionFailed);
+
+        group.MapPost("/{id:int}/restore", async (
+            int id, [FromHeader(Name = "If-Match")] string? ifMatch,
+            HttpContext http, ITaskStore store, CancellationToken ct) =>
+            ToResponse(http, id, await store.RestoreAsync(id, IfMatch.Parse(ifMatch), ct)))
+            .WithSummary("Restore a deleted task")
+            .Produces<TaskItem>(StatusCodes.Status200OK)
+            .ProducesProblem(StatusCodes.Status404NotFound)
+            .ProducesProblem(StatusCodes.Status409Conflict)
+            .ProducesProblem(StatusCodes.Status412PreconditionFailed);
+
+        group.MapTaskHistory();
+        group.MapBulkTasks();
 
         return group;
     }
+
+    private static IResult OkWithETag(HttpContext http, TaskItem task)
+    {
+        http.Response.Headers.ETag = IfMatch.ETag(task.Version);
+        return Results.Ok(task);
+    }
+
+    private static IResult ToResponse(HttpContext http, int id, ChangeResult result) => result.Outcome switch
+    {
+        ChangeOutcome.Done => OkWithETag(http, result.Task!),
+        ChangeOutcome.VersionMismatch => Results.Problem(
+            statusCode: StatusCodes.Status412PreconditionFailed,
+            title: "Task was changed",
+            detail: $"Task {id} now has the ETag {IfMatch.ETag(result.Task!.Version)}. Read it again before changing it."),
+        ChangeOutcome.NotDeleted => Results.Problem(
+            statusCode: StatusCodes.Status409Conflict,
+            title: "Task is not deleted",
+            detail: $"Task {id} is not deleted, so there is nothing to restore."),
+        _ => TaskNotFound(id)
+    };
+
+    internal static IResult ValidationError(string field, string message) =>
+        Results.ValidationProblem(new Dictionary<string, string[]> { [field] = [message] });
+
+    private static string Hash(CreateTaskRequest request) =>
+        Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(request)));
 
     private static string? NullIfBlank(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
     // Same error format (RFC 9457 problem details) as the validation errors, so every
     // error response has a JSON body that says what went wrong.
-    private static IResult TaskNotFound(int id) =>
+    internal static IResult TaskNotFound(int id) =>
         Results.Problem(
             statusCode: StatusCodes.Status404NotFound,
             title: "Task not found",

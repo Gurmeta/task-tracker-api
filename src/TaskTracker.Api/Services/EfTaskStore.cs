@@ -1,11 +1,29 @@
+using System.Globalization;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.EntityFrameworkCore;
 using TaskTracker.Api.Data;
 using TaskTracker.Api.Models;
+using TaskTracker.Api.Observability;
 
 namespace TaskTracker.Api.Services;
 
-public class EfTaskStore(AppDbContext db) : ITaskStore
+public class EfTaskStore(AppDbContext db, CorrelationContext correlation, TaskMetrics metrics) : ITaskStore
 {
+    private const int MaxAttempts = 5;
+    private static readonly TimeSpan IdempotencyLifetime = TimeSpan.FromHours(24);
+
+    private static readonly JsonSerializerOptions StoredJson = new(JsonSerializerDefaults.Web)
+    {
+        Converters = { new JsonStringEnumConverter() }
+    };
+
+    // These follow from a change or from the action itself, so the history does not repeat them.
+    private static readonly HashSet<string> NotInHistory =
+    [
+        nameof(TaskItem.Version), nameof(TaskItem.UpdatedAt), nameof(TaskItem.CompletedAt), nameof(TaskItem.DeletedAt)
+    ];
+
     public async Task<IReadOnlyList<TaskItem>> GetAllAsync(TaskQuery query, CancellationToken ct) =>
         await Sort(After(Filter(query), query.Cursor), query).Skip(query.Offset).Take(query.Limit).ToListAsync(ct);
 
@@ -43,12 +61,13 @@ public class EfTaskStore(AppDbContext db) : ITaskStore
                 PriorityCount(TaskPriority.Low),
                 PriorityCount(TaskPriority.Medium),
                 PriorityCount(TaskPriority.High),
-                PriorityCount(TaskPriority.Critical)));
+                PriorityCount(TaskPriority.Critical)),
+            await db.Tasks.IgnoreQueryFilters().CountAsync(t => t.DeletedAt != null, ct));
     }
 
     private IQueryable<TaskItem> Filter(TaskQuery q)
     {
-        var query = db.Tasks.AsNoTracking();
+        var query = Tasks(q.IncludeDeleted).AsNoTracking();
 
         if (q.Status is { } status)
         {
@@ -183,36 +202,213 @@ public class EfTaskStore(AppDbContext db) : ITaskStore
     private static string EscapeLike(string value) =>
         value.Replace(@"\", @"\\").Replace("%", @"\%").Replace("_", @"\_");
 
-    public async Task<TaskItem?> GetByIdAsync(int id, CancellationToken ct) =>
-        await db.Tasks.AsNoTracking().FirstOrDefaultAsync(t => t.Id == id, ct);
+    private IQueryable<TaskItem> Tasks(bool includeDeleted) =>
+        includeDeleted ? db.Tasks.IgnoreQueryFilters() : db.Tasks;
+
+    public async Task<TaskItem?> GetByIdAsync(int id, CancellationToken ct, bool includeDeleted = false) =>
+        await Tasks(includeDeleted).AsNoTracking().FirstOrDefaultAsync(t => t.Id == id, ct);
 
     public async Task<TaskItem> AddAsync(TaskItem task, CancellationToken ct)
+    {
+        // The history entry needs the id that the first save generates. The transaction makes
+        // sure there is never a task without its entry.
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        await AddWithEventAsync(task, ct);
+        await transaction.CommitAsync(ct);
+
+        metrics.RecordChange("created");
+        return task;
+    }
+
+    public async Task<CreateResult> AddOnceAsync(
+        TaskItem task, string idempotencyKey, string requestHash, CancellationToken ct)
+    {
+        // SQLite lets one writing transaction in at a time, so of two simultaneous requests
+        // with the same key the second one waits here and then finds the record of the first.
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+
+        var oldest = DateTime.UtcNow - IdempotencyLifetime;
+        await db.IdempotencyRecords.Where(r => r.CreatedAt < oldest).ExecuteDeleteAsync(ct);
+
+        var existing = await db.IdempotencyRecords.AsNoTracking()
+            .FirstOrDefaultAsync(r => r.Key == idempotencyKey, ct);
+        if (existing is not null)
+        {
+            await transaction.CommitAsync(ct);
+            return existing.RequestHash == requestHash
+                ? new CreateResult(
+                    CreateOutcome.Replayed, JsonSerializer.Deserialize<TaskItem>(existing.Response, StoredJson))
+                : new CreateResult(CreateOutcome.KeyWasReused);
+        }
+
+        await AddWithEventAsync(task, ct);
+        db.IdempotencyRecords.Add(new IdempotencyRecord
+        {
+            Key = idempotencyKey,
+            RequestHash = requestHash,
+            TaskId = task.Id,
+            Response = JsonSerializer.Serialize(task, StoredJson),
+            CreatedAt = task.CreatedAt
+        });
+        await db.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
+
+        metrics.RecordChange("created");
+        return new CreateResult(CreateOutcome.Created, task);
+    }
+
+    private async Task AddWithEventAsync(TaskItem task, CancellationToken ct)
     {
         task.CreatedAt = DateTime.UtcNow;
         task.CompletedAt = task.Status == TaskItemStatus.Done ? task.CreatedAt : null;
         db.Tasks.Add(task);
         await db.SaveChangesAsync(ct);
-        return task;
+
+        AddEvent(task, TaskEventAction.Created, []);
+        await db.SaveChangesAsync(ct);
     }
 
-    public async Task<TaskItem?> UpdateAsync(int id, Action<TaskItem> change, CancellationToken ct)
-    {
-        var task = await db.Tasks.FirstOrDefaultAsync(t => t.Id == id, ct);
-        if (task is null)
+    public Task<ChangeResult> UpdateAsync(
+        int id, Action<TaskItem> change, IfMatch? ifMatch, CancellationToken ct) =>
+        ChangeOneAsync(id, includeDeleted: false, ifMatch, task =>
         {
-            return null;
+            ApplyUpdate(task, change);
+            return Task.FromResult(ChangeOutcome.Done);
+        }, "updated", ct);
+
+    public Task<ChangeResult> DeleteAsync(int id, bool permanent, IfMatch? ifMatch, CancellationToken ct) =>
+        // A task that is already soft-deleted can still be removed for good.
+        ChangeOneAsync(id, includeDeleted: permanent, ifMatch, async task =>
+        {
+            await ApplyDeleteAsync(task, permanent, ct);
+            return ChangeOutcome.Done;
+        }, permanent ? "purged" : "deleted", ct);
+
+    public Task<ChangeResult> RestoreAsync(int id, IfMatch? ifMatch, CancellationToken ct) =>
+        ChangeOneAsync(id, includeDeleted: true, ifMatch, task =>
+        {
+            if (task.DeletedAt is null)
+            {
+                return Task.FromResult(ChangeOutcome.NotDeleted);
+            }
+
+            task.DeletedAt = null;
+            task.UpdatedAt = DateTime.UtcNow;
+            task.Version++;
+            AddEvent(task, TaskEventAction.Restored, []);
+            return Task.FromResult(ChangeOutcome.Done);
+        }, "restored", ct);
+
+    public async Task<BulkChangeResult> UpdateManyAsync(
+        IReadOnlyCollection<int> ids, Func<TaskItem, bool> change, CancellationToken ct)
+    {
+        var result = await InTransactionAsync(async () =>
+        {
+            var tasks = await LoadManyAsync(ids, includeDeleted: false, ct);
+            foreach (var task in tasks)
+            {
+                var accepted = true;
+                ApplyUpdate(task, t => accepted = change(t));
+                if (!accepted)
+                {
+                    db.ChangeTracker.Clear(); // drops the changes made so far
+                    return new BulkChangeResult([], [], task.Id);
+                }
+            }
+
+            return new BulkChangeResult(tasks, NotFound(ids, tasks));
+        }, ct);
+
+        metrics.RecordChange("updated", result.Tasks.Count);
+        return result;
+    }
+
+    public async Task<BulkChangeResult> DeleteManyAsync(
+        IReadOnlyCollection<int> ids, bool permanent, CancellationToken ct)
+    {
+        var result = await InTransactionAsync(async () =>
+        {
+            var tasks = await LoadManyAsync(ids, includeDeleted: permanent, ct);
+            foreach (var task in tasks)
+            {
+                await ApplyDeleteAsync(task, permanent, ct);
+            }
+
+            return new BulkChangeResult(tasks, NotFound(ids, tasks));
+        }, ct);
+
+        metrics.RecordChange(permanent ? "purged" : "deleted", result.Tasks.Count);
+        return result;
+    }
+
+    private Task<List<TaskItem>> LoadManyAsync(IReadOnlyCollection<int> ids, bool includeDeleted, CancellationToken ct) =>
+        Tasks(includeDeleted).Where(t => ids.Contains(t.Id)).OrderBy(t => t.Id).ToListAsync(ct);
+
+    private static List<int> NotFound(IEnumerable<int> ids, IEnumerable<TaskItem> found) =>
+        ids.Except(found.Select(t => t.Id)).ToList();
+
+    private async Task<ChangeResult> ChangeOneAsync(
+        int id, bool includeDeleted, IfMatch? ifMatch, Func<TaskItem, Task<ChangeOutcome>> change,
+        string metricName, CancellationToken ct)
+    {
+        var result = await InTransactionAsync(async () =>
+        {
+            var task = await Tasks(includeDeleted).FirstOrDefaultAsync(t => t.Id == id, ct);
+            if (task is null)
+            {
+                return new ChangeResult(ChangeOutcome.NotFound);
+            }
+
+            return ifMatch is not null && !ifMatch.Allows(task.Version)
+                ? new ChangeResult(ChangeOutcome.VersionMismatch, task)
+                : new ChangeResult(await change(task), task);
+        }, ct);
+
+        if (result.Outcome == ChangeOutcome.Done)
+        {
+            metrics.RecordChange(metricName);
         }
 
-        var previousStatus = task.Status;
-        change(task);
-        Touch(task, previousStatus);
-        await db.SaveChangesAsync(ct);
-        return task;
+        return result;
     }
 
-    // Sets the timestamps that follow from a change.
-    private static void Touch(TaskItem task, TaskItemStatus previousStatus)
+    // Runs the work and saves it in one transaction. If another request changed the same row first,
+    // it starts over with fresh data, which also checks If-Match again.
+    private async Task<T> InTransactionAsync<T>(Func<Task<T>> work, CancellationToken ct)
     {
+        for (var attempt = 1; ; attempt++)
+        {
+            await using var transaction = await db.Database.BeginTransactionAsync(ct);
+            try
+            {
+                var result = await work();
+                await db.SaveChangesAsync(ct);
+                await transaction.CommitAsync(ct);
+                return result;
+            }
+            catch (DbUpdateConcurrencyException) when (attempt < MaxAttempts)
+            {
+                db.ChangeTracker.Clear();
+            }
+        }
+    }
+
+    private void ApplyUpdate(TaskItem task, Action<TaskItem> change)
+    {
+        var previousStatus = task.Status;
+        change(task);
+
+        // EF Core remembers the values it loaded, so it can tell what is different now.
+        var changes = db.Entry(task).Properties
+            .Where(p => p.IsModified && !NotInHistory.Contains(p.Metadata.Name))
+            .Select(p => new FieldChange
+            {
+                Field = JsonNamingPolicy.CamelCase.ConvertName(p.Metadata.Name),
+                From = FormatValue(p.OriginalValue),
+                To = FormatValue(p.CurrentValue)
+            })
+            .ToList();
+
         var now = DateTime.UtcNow;
         if (task.Status != TaskItemStatus.Done)
         {
@@ -224,8 +420,56 @@ public class EfTaskStore(AppDbContext db) : ITaskStore
         }
 
         task.UpdatedAt = now;
+        task.Version++;
+        AddEvent(task, TaskEventAction.Updated, changes);
     }
 
-    public async Task<bool> DeleteAsync(int id, CancellationToken ct) =>
-        await db.Tasks.Where(t => t.Id == id).ExecuteDeleteAsync(ct) > 0;
+    private async Task ApplyDeleteAsync(TaskItem task, bool permanent, CancellationToken ct)
+    {
+        if (permanent)
+        {
+            // "For good" includes the copies of the task in its history and in stored responses.
+            await db.TaskEvents.Where(e => e.TaskId == task.Id).ExecuteDeleteAsync(ct);
+            await db.IdempotencyRecords.Where(r => r.TaskId == task.Id).ExecuteDeleteAsync(ct);
+            db.Tasks.Remove(task);
+            AddEvent(task, TaskEventAction.Purged, []);
+            return;
+        }
+
+        task.DeletedAt = DateTime.UtcNow;
+        task.UpdatedAt = task.DeletedAt;
+        task.Version++;
+        AddEvent(task, TaskEventAction.Deleted, []);
+    }
+
+    private void AddEvent(TaskItem task, TaskEventAction action, List<FieldChange> changes) =>
+        db.TaskEvents.Add(new TaskEvent
+        {
+            TaskId = task.Id,
+            TaskTitle = action == TaskEventAction.Purged ? null : task.Title,
+            Action = action,
+            Changes = changes,
+            Timestamp = DateTime.UtcNow,
+            CorrelationId = correlation.Id
+        });
+
+    private static string? FormatValue(object? value) => value switch
+    {
+        null => null,
+        DateTime date => date.ToString("yyyy-MM-ddTHH:mm:ss.FFFFFFFZ", CultureInfo.InvariantCulture),
+        IEnumerable<string> list => string.Join(", ", list),
+        _ => value.ToString()
+    };
+
+    public async Task<IReadOnlyList<TaskEvent>?> GetHistoryAsync(int id, int limit, CancellationToken ct)
+    {
+        var events = await db.TaskEvents.AsNoTracking()
+            .Where(e => e.TaskId == id).OrderByDescending(e => e.Id).Take(limit).ToListAsync(ct);
+
+        // Tasks from before version 1.3.0 have no entries until they change.
+        return events.Count > 0 || await Tasks(includeDeleted: true).AnyAsync(t => t.Id == id, ct) ? events : null;
+    }
+
+    public async Task<IReadOnlyList<TaskEvent>> GetEventsAsync(int limit, CancellationToken ct) =>
+        await db.TaskEvents.AsNoTracking().OrderByDescending(e => e.Id).Take(limit).ToListAsync(ct);
 }
