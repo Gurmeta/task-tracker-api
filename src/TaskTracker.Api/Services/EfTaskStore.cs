@@ -7,7 +7,7 @@ namespace TaskTracker.Api.Services;
 public class EfTaskStore(AppDbContext db) : ITaskStore
 {
     public async Task<IReadOnlyList<TaskItem>> GetAllAsync(TaskQuery query, CancellationToken ct) =>
-        await Sort(Filter(query), query).Skip(query.Offset).Take(query.Limit).ToListAsync(ct);
+        await Sort(After(Filter(query), query.Cursor), query).Skip(query.Offset).Take(query.Limit).ToListAsync(ct);
 
     public async Task<int> CountAsync(TaskQuery query, CancellationToken ct) =>
         await Filter(query).CountAsync(ct);
@@ -102,6 +102,64 @@ public class EfTaskStore(AppDbContext db) : ITaskStore
         }
 
         return query;
+    }
+
+    // Keeps only the tasks that come after the cursor in the order used by Sort below.
+    private static IQueryable<TaskItem> After(IQueryable<TaskItem> query, TaskCursor? cursor)
+    {
+        if (cursor is null)
+        {
+            return query;
+        }
+
+        var id = cursor.Id;
+        switch (cursor.Sort, cursor.Descending)
+        {
+            case (TaskSortField.CreatedAt, false):
+                var createdAfter = cursor.DateValue;
+                return query.Where(t => t.CreatedAt > createdAfter || (t.CreatedAt == createdAfter && t.Id > id));
+            case (TaskSortField.CreatedAt, true):
+                var createdBefore = cursor.DateValue;
+                return query.Where(t => t.CreatedAt < createdBefore || (t.CreatedAt == createdBefore && t.Id > id));
+
+            case (TaskSortField.UpdatedAt, false):
+                var updatedAfter = cursor.DateValue;
+                return query.Where(t => (t.UpdatedAt ?? t.CreatedAt) > updatedAfter
+                    || ((t.UpdatedAt ?? t.CreatedAt) == updatedAfter && t.Id > id));
+            case (TaskSortField.UpdatedAt, true):
+                var updatedBefore = cursor.DateValue;
+                return query.Where(t => (t.UpdatedAt ?? t.CreatedAt) < updatedBefore
+                    || ((t.UpdatedAt ?? t.CreatedAt) == updatedBefore && t.Id > id));
+
+            // Tasks without a due date are last in both directions.
+            case (TaskSortField.DueDate, _) when cursor.Value is null:
+                return query.Where(t => t.DueDate == null && t.Id > id);
+            case (TaskSortField.DueDate, false):
+                var dueAfter = cursor.DateValue;
+                return query.Where(t => t.DueDate > dueAfter || (t.DueDate == dueAfter && t.Id > id) || t.DueDate == null);
+            case (TaskSortField.DueDate, true):
+                var dueBefore = cursor.DateValue;
+                return query.Where(t => t.DueDate < dueBefore || (t.DueDate == dueBefore && t.Id > id) || t.DueDate == null);
+
+            case (TaskSortField.Title, false):
+                var titleAfter = cursor.Value!;
+                return query.Where(t => string.Compare(t.Title, titleAfter) > 0 || (t.Title == titleAfter && t.Id > id));
+            case (TaskSortField.Title, true):
+                var titleBefore = cursor.Value!;
+                return query.Where(t => string.Compare(t.Title, titleBefore) < 0 || (t.Title == titleBefore && t.Id > id));
+
+            case (TaskSortField.Priority, false):
+                var priorityAbove = cursor.PriorityValue;
+                return query.Where(t => t.Priority > priorityAbove || (t.Priority == priorityAbove && t.Id > id));
+            case (TaskSortField.Priority, true):
+                var priorityBelow = cursor.PriorityValue;
+                return query.Where(t => t.Priority < priorityBelow || (t.Priority == priorityBelow && t.Id > id));
+
+            case (_, true):
+                return query.Where(t => t.Id < id);
+            default:
+                return query.Where(t => t.Id > id);
+        }
     }
 
     // Id is always the last sort key, so pages are stable when other values are equal.

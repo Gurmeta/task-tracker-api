@@ -47,6 +47,9 @@ public record TaskListParameters
     [FromQuery(Name = "offset"), Description("Number of tasks to skip (default 0).")]
     public int? Offset { get; init; }
 
+    [FromQuery(Name = "cursor"), Description("X-Next-Cursor of the previous page. Replaces offset; keep sort and order unchanged.")]
+    public string? Cursor { get; init; }
+
     // Checks the values that the type system cannot and builds the query for the store.
     public bool TryBuildQuery(out TaskQuery query, out Dictionary<string, string[]> errors)
     {
@@ -81,9 +84,26 @@ public record TaskListParameters
             errors["search"] = [$"search must be at most {MaxSearchLength} characters."];
         }
 
+        TaskCursor? cursor = null;
+        if (Cursor is not null)
+        {
+            if (Offset is not null)
+            {
+                errors["cursor"] = ["Use either cursor or offset, not both."];
+            }
+            else if (!TaskCursor.TryDecode(Cursor, out cursor))
+            {
+                errors["cursor"] = ["cursor is not valid. Use the X-Next-Cursor value of the previous page."];
+            }
+            else if (cursor!.Sort != sort || cursor.Descending != descending)
+            {
+                errors["cursor"] = ["cursor belongs to a list with a different sort or order."];
+            }
+        }
+
         query = new TaskQuery(
             Status, Search, Overdue ?? false, DueBefore, sort, descending, limit, offset,
-            DueAfter, Priority, Tag, Assignee);
+            DueAfter, Priority, Tag, Assignee, cursor);
         return errors.Count == 0;
     }
 }

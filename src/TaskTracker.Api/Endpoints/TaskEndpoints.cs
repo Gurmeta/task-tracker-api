@@ -39,12 +39,22 @@ public static class TaskEndpoints
 
             // The total lets a client know whether there are more pages to ask for.
             http.Response.Headers["X-Total-Count"] = (await store.CountAsync(query, ct)).ToString();
-            return Results.Ok(await store.GetAllAsync(query, ct));
+
+            // One extra row tells whether a next page exists without another query.
+            var tasks = await store.GetAllAsync(query with { Limit = query.Limit + 1 }, ct);
+            if (tasks.Count > query.Limit)
+            {
+                tasks = tasks.Take(query.Limit).ToList();
+                http.Response.Headers["X-Next-Cursor"] = TaskCursor.After(tasks[^1], query).Encode();
+            }
+
+            return Results.Ok(tasks);
         })
             .WithSummary($"List tasks: filter, search, sort and page (up to {TaskListParameters.MaxLimit} per page)")
             .WithDescription(
                 "All filters can be combined. Tasks without a due date always come last when sorting by dueDate. " +
-                "The `X-Total-Count` response header has the total number of matching tasks.")
+                "The `X-Total-Count` response header has the total number of matching tasks. " +
+                "If there are more tasks, send the `X-Next-Cursor` response header back as `cursor` to get the next page.")
             .Produces<IReadOnlyList<TaskItem>>(StatusCodes.Status200OK)
             .ProducesValidationProblem();
 

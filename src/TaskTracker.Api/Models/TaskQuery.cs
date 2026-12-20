@@ -23,7 +23,8 @@ public record TaskQuery(
     DateTime? DueAfter = null,
     TaskPriority? Priority = null,
     string? Tag = null,
-    string? Assignee = null);
+    string? Assignee = null,
+    TaskCursor? Cursor = null);
 
 public record PriorityCounts(int Low, int Medium, int High, int Critical);
 
