@@ -22,7 +22,10 @@ public class TaskDetailsTests : ApiTestBase
     {
         var task = await CreateAsync(new
         {
-            title = "x", priority = "Critical", tags = new[] { " Docs ", "docs", "API" }, assignee = "  Elena "
+            title = "x",
+            priority = "Critical",
+            tags = new[] { " Docs ", "docs", "API" },
+            assignee = "  Elena "
         });
 
         Assert.Equal(TaskPriority.Critical, task.Priority);

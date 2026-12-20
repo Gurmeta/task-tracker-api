@@ -9,25 +9,25 @@ GET {{host}}/health
 GET {{host}}/version
 
 ### List all tasks
-GET {{host}}/tasks
+GET {{host}}/api/v1/tasks
 
 ### List tasks filtered by status (Todo, InProgress, Done)
-GET {{host}}/tasks?status=Done
+GET {{host}}/api/v1/tasks?status=Done
 
 ### List one page of tasks (limit 1-500, default 100; see the X-Total-Count header)
-GET {{host}}/tasks?limit=20&offset=0
+GET {{host}}/api/v1/tasks?limit=20&offset=0
 
 ### Search, filter and sort (combine freely)
-GET {{host}}/tasks?search=docs&overdue=true&sort=dueDate&order=desc
+GET {{host}}/api/v1/tasks?search=docs&overdue=true&sort=dueDate&order=desc
 
 ### Task counts by status and overdue
-GET {{host}}/tasks/stats
+GET {{host}}/api/v1/tasks/stats
 
 ### Get one task
-GET {{host}}/tasks/1
+GET {{host}}/api/v1/tasks/1
 
 ### Create a task
-POST {{host}}/tasks
+POST {{host}}/api/v1/tasks
 Content-Type: application/json
 
 {
@@ -37,7 +37,7 @@ Content-Type: application/json
 }
 
 ### Update a task (full replace)
-PUT {{host}}/tasks/1
+PUT {{host}}/api/v1/tasks/1
 Content-Type: application/json
 
 {
@@ -47,18 +47,61 @@ Content-Type: application/json
 }
 
 ### Change only some fields (partial update)
-PATCH {{host}}/tasks/1
+PATCH {{host}}/api/v1/tasks/1
 Content-Type: application/json
 
 {
   "status": "Done"
 }
 
-### Delete a task
-DELETE {{host}}/tasks/1
+### Change only if nobody else changed it first (412 otherwise)
+PATCH {{host}}/api/v1/tasks/1
+Content-Type: application/json
+If-Match: "v1"
+
+{
+  "priority": "High"
+}
+
+### Create with a safe retry: send it twice, only one task is created
+POST {{host}}/api/v1/tasks
+Content-Type: application/json
+Idempotency-Key: sample-1
+
+{
+  "title": "Created once",
+  "priority": "High",
+  "tags": ["docs"],
+  "assignee": "Elena"
+}
+
+### Change several tasks at once
+PATCH {{host}}/api/v1/tasks/bulk
+Content-Type: application/json
+
+{
+  "ids": [1, 2],
+  "status": "Done",
+  "addTags": ["release"]
+}
+
+### History of a task
+GET {{host}}/api/v1/tasks/1/history
+
+### Delete a task (it can be restored)
+DELETE {{host}}/api/v1/tasks/1
+
+### Restore it
+POST {{host}}/api/v1/tasks/1/restore
+
+### Readiness probe (checks the database)
+GET {{host}}/health/ready
+
+### Prometheus metrics
+GET {{host}}/metrics
 
 ### Invalid request: empty title returns 400 with a validation problem
-POST {{host}}/tasks
+POST {{host}}/api/v1/tasks
 Content-Type: application/json
 
 {

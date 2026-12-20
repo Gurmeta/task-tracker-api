@@ -256,10 +256,14 @@ public class TasksApiTests : IDisposable
     }
 
     [Theory]
-    [InlineData("/api/v1/tasks", "post", new[] { "201", "400" })]
+    [InlineData("/api/v1/tasks", "post", new[] { "201", "400", "422" })]
     [InlineData("/api/v1/tasks/{id}", "get", new[] { "200", "404" })]
-    [InlineData("/api/v1/tasks/{id}", "put", new[] { "200", "400", "404" })]
-    [InlineData("/api/v1/tasks/{id}", "delete", new[] { "204", "404" })]
+    [InlineData("/api/v1/tasks/{id}", "put", new[] { "200", "400", "404", "412" })]
+    [InlineData("/api/v1/tasks/{id}", "delete", new[] { "204", "404", "412" })]
+    [InlineData("/api/v1/tasks/{id}/restore", "post", new[] { "200", "404", "409", "412" })]
+    [InlineData("/api/v1/tasks/{id}/history", "get", new[] { "200", "400", "404" })]
+    [InlineData("/api/v1/tasks/bulk", "patch", new[] { "200", "400" })]
+    [InlineData("/api/v1/tasks/bulk", "delete", new[] { "200", "400" })]
     public async Task OpenApiDocument_DescribesTheRealStatusCodes(string path, string method, string[] expectedCodes)
     {
         // The documentation on the project page is generated from this document,
