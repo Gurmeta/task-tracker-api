@@ -1,15 +1,24 @@
 using Microsoft.EntityFrameworkCore;
 using TaskTracker.Api.Models;
+using TaskTracker.Api.Security;
 
 namespace TaskTracker.Api.Data;
 
-public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(options)
+public class AppDbContext(DbContextOptions<AppDbContext> options, CurrentUser? currentUser = null)
+    : DbContext(options)
 {
+    public const string SoftDeleteFilter = "SoftDelete";
+    private const string OwnerFilter = "Owner";
+
+    // Read by the query filters each time a query runs.
+    private string? UserId => currentUser?.Id;
+
     // Each DbSet<T> is a table. Tasks is the table of TaskItem rows.
     public DbSet<TaskItem> Tasks => Set<TaskItem>();
 
     public DbSet<TaskEvent> TaskEvents => Set<TaskEvent>();
     public DbSet<IdempotencyRecord> IdempotencyRecords => Set<IdempotencyRecord>();
+    public DbSet<User> Users => Set<User>();
 
     // Applies to every DateTime property in the model.
     protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
@@ -38,8 +47,13 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
             // changed the row in between, EF Core throws instead of overwriting that change.
             entity.Property(t => t.Version).IsConcurrencyToken();
 
-            // Soft-deleted tasks stay out of every query that does not call IgnoreQueryFilters.
-            entity.HasQueryFilter(t => t.DeletedAt == null);
+            // Soft-deleted tasks stay out of every query that does not ask for them.
+            entity.HasQueryFilter(SoftDeleteFilter, t => t.DeletedAt == null);
+
+            // Every query sees only public tasks and the tasks of the current user.
+            entity.HasQueryFilter(OwnerFilter, t => t.OwnerId == null || t.OwnerId == UserId);
+            entity.Property(t => t.OwnerId).HasMaxLength(32);
+            entity.HasIndex(t => t.OwnerId);
         });
 
         modelBuilder.Entity<TaskEvent>(entity =>
@@ -51,13 +65,28 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
 
             // No foreign key: the Purged entry outlives its task.
             entity.HasIndex(e => e.TaskId);
+
+            entity.HasQueryFilter(OwnerFilter, e => e.OwnerId == null || e.OwnerId == UserId);
+            entity.Property(e => e.OwnerId).HasMaxLength(32);
+            entity.Property(e => e.ActorName).HasMaxLength(64);
+            entity.HasIndex(e => e.OwnerId);
         });
 
         modelBuilder.Entity<IdempotencyRecord>(entity =>
         {
-            entity.HasKey(r => r.Key);
+            entity.HasKey(r => new { r.OwnerId, r.Key });
+            entity.Property(r => r.OwnerId).HasMaxLength(32);
             entity.Property(r => r.Key).HasMaxLength(IdempotencyRecord.MaxKeyLength);
             entity.Property(r => r.RequestHash).HasMaxLength(64);
+        });
+
+        modelBuilder.Entity<User>(entity =>
+        {
+            entity.Property(u => u.Id).HasMaxLength(32);
+            entity.Property(u => u.Email).HasMaxLength(254);
+            entity.Property(u => u.DisplayName).HasMaxLength(64);
+            entity.Property(u => u.Role).HasMaxLength(20);
+            entity.HasIndex(u => u.Email).IsUnique();
         });
     }
 }

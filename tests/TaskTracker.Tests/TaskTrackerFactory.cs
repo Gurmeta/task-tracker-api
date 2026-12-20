@@ -13,6 +13,9 @@ public class TaskTrackerFactory : WebApplicationFactory<Program>
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseSetting("ConnectionStrings:Default", $"Data Source={_dbPath}");
+
+        // Tests register several users from one address; the limit itself has its own test.
+        builder.UseSetting("RateLimiting:AuthPermitLimit", "0");
     }
 
     protected override void Dispose(bool disposing)

@@ -44,7 +44,7 @@
       "auth.register": "Регистрация",
       "auth.name": "Име",
       "auth.email": "Имейл",
-      "auth.password": "Парола (мин. 8 символа)",
+      "auth.password": "Парола (мин. 10 символа)",
       "auth.publicNote": "Без вход работите в общото публично работно пространство.",
       "bulk.status": "Статус...",
       "bulk.priority": "Приоритет...",
@@ -130,6 +130,8 @@
       "common.delete": "Изтрий",
       "common.noDue": "Без срок",
       "common.deleted": "Изтрита",
+      "common.private": "Лична",
+      "toast.sessionExpired": "Сесията изтече. Влезте отново.",
       "empty.col": "Няма задачи в тази колона.",
       "empty.list": "Няма задачи, отговарящи на филтрите.",
       "list.records": "записа (X-Total-Count)",
@@ -201,7 +203,7 @@
       "auth.register": "Register",
       "auth.name": "Display name",
       "auth.email": "Email",
-      "auth.password": "Password (min 8 characters)",
+      "auth.password": "Password (min 10 characters)",
       "auth.publicNote": "Without signing in you work in the shared public workspace.",
       "bulk.status": "Status...",
       "bulk.priority": "Priority...",
@@ -287,6 +289,8 @@
       "common.delete": "Delete",
       "common.noDue": "No due date",
       "common.deleted": "Deleted",
+      "common.private": "Private",
+      "toast.sessionExpired": "Your session expired. Sign in again.",
       "empty.col": "No tasks in this column.",
       "empty.list": "No tasks match the current filters.",
       "list.records": "records (X-Total-Count)",
@@ -477,6 +481,13 @@
     // Relative to the page, so the console also works when it is hosted under a sub-path.
     const res = await fetch(url.startsWith("/") ? `.${url}` : url, { ...options, headers });
     const contentType = res.headers.get("content-type") || "";
+    // An expired token is dropped, so the next request is an anonymous one.
+    if (res.status === 401 && headers.Authorization) {
+      state.authToken = null;
+      state.authUser = null;
+      updateAuthUI();
+      toast(t("toast.sessionExpired"), "error");
+    }
     let data = null;
     if (res.status !== 204) {
       if (contentType.includes("json")) {
@@ -765,7 +776,7 @@
 
     document.getElementById("drawer-title").textContent = `#${data.id} · ${data.title}`;
     document.getElementById("drawer-meta").textContent =
-      [`ETag: "v${data.version}"`, data.ownerId, data.deletedAt ? t("common.deleted") : ""].filter(Boolean).join(" · ");
+      [`ETag: "v${data.version}"`, data.ownerId ? t("common.private") : "", data.deletedAt ? t("common.deleted") : ""].filter(Boolean).join(" · ");
     document.getElementById("edit-title").value = data.title;
     document.getElementById("edit-desc").value = data.description || "";
     document.getElementById("edit-status").value = data.status;
@@ -1461,7 +1472,7 @@
       }
       toast(t("toast.updated", { id: task.id, v: data.version }), "ok");
       state.editingTask = data;
-      document.getElementById("drawer-meta").textContent = [`ETag: "v${data.version}"`, data.ownerId].filter(Boolean).join(" · ");
+      document.getElementById("drawer-meta").textContent = [`ETag: "v${data.version}"`, data.ownerId ? t("common.private") : ""].filter(Boolean).join(" · ");
       state.clearFlags = { description: false, dueDate: false, assignee: false };
       await refreshAll();
       await loadTaskHistory(task.id);

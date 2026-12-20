@@ -4,6 +4,7 @@ using Microsoft.Extensions.DependencyInjection;
 using TaskTracker.Api.Data;
 using TaskTracker.Api.Models;
 using TaskTracker.Api.Observability;
+using TaskTracker.Api.Security;
 using TaskTracker.Api.Services;
 
 namespace TaskTracker.Tests;
@@ -23,7 +24,7 @@ public class EfTaskStoreTests : IDisposable
         _connection.Open();
         _db = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>().UseSqlite(_connection).Options);
         _db.Database.Migrate(); // also proves the migrations apply cleanly to an empty database
-        _store = new EfTaskStore(_db, new CorrelationContext(), _services.GetRequiredService<TaskMetrics>());
+        _store = new EfTaskStore(_db, new CorrelationContext(), _services.GetRequiredService<TaskMetrics>(), new CurrentUser());
     }
 
     public void Dispose()

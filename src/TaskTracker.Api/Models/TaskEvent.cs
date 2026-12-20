@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace TaskTracker.Api.Models;
 
 public enum TaskEventAction
@@ -21,6 +23,13 @@ public class TaskEvent
     public List<FieldChange> Changes { get; set; } = [];
     public DateTime Timestamp { get; set; }
     public string? CorrelationId { get; set; }
+
+    // The signed-in user who made the change; null for anonymous requests.
+    public string? ActorName { get; set; }
+
+    // Copied from the task, so history stays private even after the task is gone.
+    [JsonIgnore]
+    public string? OwnerId { get; set; }
 }
 
 public class FieldChange

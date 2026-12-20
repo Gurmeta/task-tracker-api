@@ -8,6 +8,9 @@ public class IdempotencyRecord
 
     public string Key { get; set; } = string.Empty;
 
+    // Each user has their own keys; empty for anonymous requests.
+    public string OwnerId { get; set; } = string.Empty;
+
     // Tells a real retry from a different request that reuses the key by mistake.
     public string RequestHash { get; set; } = string.Empty;
     public int TaskId { get; set; }

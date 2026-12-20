@@ -5,10 +5,12 @@ using Microsoft.EntityFrameworkCore;
 using TaskTracker.Api.Data;
 using TaskTracker.Api.Models;
 using TaskTracker.Api.Observability;
+using TaskTracker.Api.Security;
 
 namespace TaskTracker.Api.Services;
 
-public class EfTaskStore(AppDbContext db, CorrelationContext correlation, TaskMetrics metrics) : ITaskStore
+public class EfTaskStore(AppDbContext db, CorrelationContext correlation, TaskMetrics metrics, CurrentUser user)
+    : ITaskStore
 {
     private const int MaxAttempts = 5;
     private static readonly TimeSpan IdempotencyLifetime = TimeSpan.FromHours(24);
@@ -62,7 +64,7 @@ public class EfTaskStore(AppDbContext db, CorrelationContext correlation, TaskMe
                 PriorityCount(TaskPriority.Medium),
                 PriorityCount(TaskPriority.High),
                 PriorityCount(TaskPriority.Critical)),
-            await db.Tasks.IgnoreQueryFilters().CountAsync(t => t.DeletedAt != null, ct));
+            await Tasks(includeDeleted: true).CountAsync(t => t.DeletedAt != null, ct));
     }
 
     private IQueryable<TaskItem> Filter(TaskQuery q)
@@ -203,7 +205,7 @@ public class EfTaskStore(AppDbContext db, CorrelationContext correlation, TaskMe
         value.Replace(@"\", @"\\").Replace("%", @"\%").Replace("_", @"\_");
 
     private IQueryable<TaskItem> Tasks(bool includeDeleted) =>
-        includeDeleted ? db.Tasks.IgnoreQueryFilters() : db.Tasks;
+        includeDeleted ? db.Tasks.IgnoreQueryFilters([AppDbContext.SoftDeleteFilter]) : db.Tasks;
 
     public async Task<TaskItem?> GetByIdAsync(int id, CancellationToken ct, bool includeDeleted = false) =>
         await Tasks(includeDeleted).AsNoTracking().FirstOrDefaultAsync(t => t.Id == id, ct);
@@ -230,8 +232,9 @@ public class EfTaskStore(AppDbContext db, CorrelationContext correlation, TaskMe
         var oldest = DateTime.UtcNow - IdempotencyLifetime;
         await db.IdempotencyRecords.Where(r => r.CreatedAt < oldest).ExecuteDeleteAsync(ct);
 
+        var owner = user.Id ?? string.Empty;
         var existing = await db.IdempotencyRecords.AsNoTracking()
-            .FirstOrDefaultAsync(r => r.Key == idempotencyKey, ct);
+            .FirstOrDefaultAsync(r => r.OwnerId == owner && r.Key == idempotencyKey, ct);
         if (existing is not null)
         {
             await transaction.CommitAsync(ct);
@@ -245,6 +248,7 @@ public class EfTaskStore(AppDbContext db, CorrelationContext correlation, TaskMe
         db.IdempotencyRecords.Add(new IdempotencyRecord
         {
             Key = idempotencyKey,
+            OwnerId = owner,
             RequestHash = requestHash,
             TaskId = task.Id,
             Response = JsonSerializer.Serialize(task, StoredJson),
@@ -259,6 +263,7 @@ public class EfTaskStore(AppDbContext db, CorrelationContext correlation, TaskMe
 
     private async Task AddWithEventAsync(TaskItem task, CancellationToken ct)
     {
+        task.OwnerId = user.Id;
         task.CreatedAt = DateTime.UtcNow;
         task.CompletedAt = task.Status == TaskItemStatus.Done ? task.CreatedAt : null;
         db.Tasks.Add(task);
@@ -450,7 +455,9 @@ public class EfTaskStore(AppDbContext db, CorrelationContext correlation, TaskMe
             Action = action,
             Changes = changes,
             Timestamp = DateTime.UtcNow,
-            CorrelationId = correlation.Id
+            CorrelationId = correlation.Id,
+            ActorName = user.DisplayName,
+            OwnerId = task.OwnerId
         });
 
     private static string? FormatValue(object? value) => value switch

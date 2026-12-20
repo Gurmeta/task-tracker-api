@@ -1,6 +1,7 @@
 using System.Text.Json.Serialization;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.OpenApi;
 using TaskTracker.Api;
 using TaskTracker.Api.Data;
 using TaskTracker.Api.Endpoints;
@@ -22,6 +23,15 @@ builder.Services.AddOpenApi(options =>
     {
         document.Info.Version = AppVersion.Current;
         document.Servers?.Clear();
+        document.Components ??= new OpenApiComponents();
+        document.Components.SecuritySchemes ??= new Dictionary<string, IOpenApiSecurityScheme>();
+        document.Components.SecuritySchemes["Bearer"] = new OpenApiSecurityScheme
+        {
+            Type = SecuritySchemeType.Http,
+            Scheme = "bearer",
+            BearerFormat = "JWT",
+            Description = "Optional. Signed-in users also see and create their private tasks."
+        };
         return Task.CompletedTask;
     }));
 
@@ -38,6 +48,7 @@ var connectionString = builder.Configuration.GetConnectionString("Default")
 // Correlation ids, metrics and health checks.
 builder.Services.AddObservability();
 builder.Services.AddClientRateLimiting(builder.Configuration);
+builder.Services.AddAccounts();
 
 // Error responses (404, malformed JSON, unknown status filter, unexpected failures) get a
 // problem details JSON body instead of an empty one. The correlation id in it leads to the logs.
@@ -50,6 +61,9 @@ builder.Services.AddDbContext<AppDbContext>(options => options.UseSqlite(connect
 builder.Services.AddScoped<ITaskStore, EfTaskStore>();
 
 var app = builder.Build();
+
+// Fails here, not on the first sign-in, if the signing key is too short.
+app.Services.GetRequiredService<TokenIssuer>();
 
 // Create or update the database schema at startup by applying pending migrations.
 try
@@ -86,12 +100,15 @@ app.UseDefaultFiles();
 app.UseStaticFiles();
 app.UseRouting();
 app.UseRateLimiter();
+app.UseAuthentication();
+app.UseCurrentUser();
 
 // The API description is public: the console's API Explorer is built from it.
 app.MapOpenApi();
 app.MapObservability();
 app.MapVersionEndpoint();
 app.MapTaskEndpoints();
+app.MapAuthEndpoints();
 
 app.Run();
 return 0;

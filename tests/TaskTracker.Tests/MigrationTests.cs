@@ -40,5 +40,6 @@ public class MigrationTests
         Assert.Null(task.Assignee);
         Assert.Equal(1, task.Version);
         Assert.Null(task.DeletedAt);
+        Assert.Null(task.OwnerId); // existing tasks stay public
     }
 }
