@@ -11,10 +11,6 @@ namespace TaskTracker.Api.Data.Migrations
         /// <inheritdoc />
         protected override void Up(MigrationBuilder migrationBuilder)
         {
-            migrationBuilder.DropPrimaryKey(
-                name: "PK_IdempotencyRecords",
-                table: "IdempotencyRecords");
-
             migrationBuilder.AddColumn<string>(
                 name: "OwnerId",
                 table: "Tasks",
@@ -36,18 +32,23 @@ namespace TaskTracker.Api.Data.Migrations
                 maxLength: 32,
                 nullable: true);
 
-            migrationBuilder.AddColumn<string>(
-                name: "OwnerId",
-                table: "IdempotencyRecords",
-                type: "TEXT",
-                maxLength: 32,
-                nullable: false,
-                defaultValue: "");
-
-            migrationBuilder.AddPrimaryKey(
-                name: "PK_IdempotencyRecords",
-                table: "IdempotencyRecords",
-                columns: new[] { "OwnerId", "Key" });
+            // The primary key gets the owner. EF Core would rebuild the table with a statement that
+            // cannot run inside the migration's transaction, so the table is copied here instead.
+            migrationBuilder.Sql("""
+                CREATE TABLE "IdempotencyRecords_new" (
+                    "OwnerId" TEXT NOT NULL,
+                    "Key" TEXT NOT NULL,
+                    "CreatedAt" TEXT NOT NULL,
+                    "RequestHash" TEXT NOT NULL,
+                    "Response" TEXT NOT NULL,
+                    "TaskId" INTEGER NOT NULL,
+                    CONSTRAINT "PK_IdempotencyRecords" PRIMARY KEY ("OwnerId", "Key")
+                );
+                INSERT INTO "IdempotencyRecords_new" ("OwnerId", "Key", "CreatedAt", "RequestHash", "Response", "TaskId")
+                    SELECT '', "Key", "CreatedAt", "RequestHash", "Response", "TaskId" FROM "IdempotencyRecords";
+                DROP TABLE "IdempotencyRecords";
+                ALTER TABLE "IdempotencyRecords_new" RENAME TO "IdempotencyRecords";
+                """);
 
             migrationBuilder.CreateTable(
                 name: "Users",
