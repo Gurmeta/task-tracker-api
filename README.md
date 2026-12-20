@@ -9,7 +9,7 @@ A task management REST API with a web console, built with C# and .NET 10 (ASP.NE
 It is a portfolio project: a small service built and delivered the way a real one would be, with tests,
 a hardened container image, CI/CD, versioned releases and documented design decisions.
 
-**Live demo:** <https://gurmeta.github.io/task-tracker-api/> (runs in your browser on sample data)
+**Project site:** <https://gurmeta.github.io/task-tracker-api/> · **Live demo:** <https://gurmeta.github.io/task-tracker-api/demo/> (runs in your browser on sample data)
 
 ![The web console with the task board](docs/images/console.jpg)
 
@@ -334,7 +334,7 @@ Three workflows live in [`.github/workflows`](.github/workflows):
   Pushes to `main` publish the `edge` and `sha-*` image tags (development builds).
 - `release.yml` runs on `v*` tags. It checks the tag against the project version, runs the tests,
   publishes the versioned image and creates the GitHub Release.
-- `pages.yml` runs on pushes to `main`. It publishes the console with sample data and the OpenAPI document to GitHub Pages.
+- `pages.yml` runs on pushes to `main`. It publishes the project site, the console with sample data and the OpenAPI document to GitHub Pages.
 
 Pull requests never publish anything. Images are pushed with the built-in `GITHUB_TOKEN`; no personal tokens are used.
 
@@ -388,7 +388,7 @@ Contributions are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) first.
 ```text
 src/TaskTracker.Api/      Web API
 tests/TaskTracker.Tests/  xUnit tests
-site/                     Demo mode for GitHub Pages
+site/                     Project site and demo mode for GitHub Pages
 docs/                     Architecture, credits
 .github/                  Workflows, Dependabot, PR template
 ```

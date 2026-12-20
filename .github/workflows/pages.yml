@@ -6,6 +6,7 @@ on:
     paths:
       - "site/**"
       - "src/**"
+      - "docs/images/**"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
 
@@ -36,15 +37,18 @@ jobs:
         with:
           dotnet-version: 10.0.x
 
-      # Pages can only host static files, so the published site is the console of the
-      # application plus a script that answers its requests from sample data.
-      - name: Assemble the demo site
+      # Pages can only host static files. The landing page is in site/; under demo/ is the
+      # console of the application, plus a script that answers its requests from sample data.
+      - name: Assemble the site
         run: |
-          mkdir -p _site/openapi
-          cp -r src/TaskTracker.Api/wwwroot/. _site/
-          cp site/demo-api.js _site/
-          sed -i 's|<script src="app.js" defer></script>|<script src="demo-api.js" defer></script>\n  &|' _site/index.html
-          grep -q 'demo-api.js' _site/index.html
+          mkdir -p _site/demo/openapi _site/fonts _site/img
+          cp site/index.html site/landing.css site/landing.js _site/
+          cp src/TaskTracker.Api/wwwroot/fonts/* _site/fonts/
+          cp docs/images/console.jpg _site/img/
+          cp -r src/TaskTracker.Api/wwwroot/. _site/demo/
+          cp site/demo-api.js _site/demo/
+          sed -i 's|<script src="app.js" defer></script>|<script src="demo-api.js" defer></script>\n  &|' _site/demo/index.html
+          grep -q 'demo-api.js' _site/demo/index.html
 
       # The API describes itself in OpenAPI. Start it, save the document next to the page,
       # and the API Explorer builds its endpoint list from it.
@@ -62,9 +66,9 @@ jobs:
             sleep 1
           done
 
-          curl -fsS http://localhost:5000/openapi/v1.json -o _site/openapi/v1.json
+          curl -fsS http://localhost:5000/openapi/v1.json -o _site/demo/openapi/v1.json
           kill "$api_pid"
-          test -s _site/openapi/v1.json
+          test -s _site/demo/openapi/v1.json
 
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
 
