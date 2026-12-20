@@ -1081,7 +1081,7 @@
       apiFetch("/metrics"),
     ]);
 
-    if (sumRes.ok && sumRes.data) {
+    if (sumRes.res.ok && sumRes.data) {
       const s = sumRes.data;
       document.getElementById("m-requests").textContent = String(s.totalRequests);
       document.getElementById("m-avg").textContent = `${s.latencyMs.avg} ms`;
