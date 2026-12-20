@@ -124,8 +124,10 @@
 
   <h2>What is inside</h2>
   <div class="grid">
-    <div class="card"><h3>ASP.NET Core Minimal API</h3><p>Full CRUD with validation and correct HTTP status codes.</p></div>
-    <div class="card"><h3>Search, sort and stats</h3><p>Filter by status or overdue, sort by due date, partial updates with PATCH.</p></div>
+    <div class="card"><h3>ASP.NET Core Minimal API</h3><p>Versioned CRUD with validation and correct HTTP status codes.</p></div>
+    <div class="card"><h3>Search, sort and page</h3><p>Filter by status, priority, tag or due date. Cursor paging that stays correct while data changes.</p></div>
+    <div class="card"><h3>Safe changes</h3><p>ETag and If-Match against lost updates, Idempotency-Key for retries, restore and full history.</p></div>
+    <div class="card"><h3>Observability</h3><p>Prometheus metrics, liveness and readiness probes, correlation ids, rate limiting.</p></div>
     <div class="card"><h3>EF Core and SQLite</h3><p>Versioned migrations applied at startup, UTC timestamps.</p></div>
     <div class="card"><h3>xUnit tests</h3><p>Unit and integration tests, each with its own temporary database.</p></div>
     <div class="card"><h3>Docker</h3><p>Multi-stage build, non-root user, health endpoint.</p></div>
@@ -173,31 +175,41 @@
 
   <h2>Example request</h2>
   <p>Create a task, then read it back:</p>
-  <pre><code>curl -X POST http://localhost:8080/tasks \
+  <pre><code>curl -X POST http://localhost:8080/api/v1/tasks \
   -H "Content-Type: application/json" \
-  -d '{"title": "Write the docs", "dueDate": "2026-12-01T00:00:00Z"}'</code></pre>
+  -d '{"title": "Write the docs", "priority": "High", "tags": ["docs"], "dueDate": "2026-12-31T00:00:00Z"}'</code></pre>
   <p>Response, <code>201 Created</code>:</p>
   <pre><code>{
   "id": 1,
   "title": "Write the docs",
   "description": null,
   "status": "Todo",
-  "createdAt": "2026-10-19T13:00:00Z",
-  "dueDate": "2026-12-01T00:00:00Z",
+  "priority": "High",
+  "tags": ["docs"],
+  "assignee": null,
+  "createdAt": "2026-12-20T10:00:00Z",
+  "dueDate": "2026-12-31T00:00:00Z",
   "updatedAt": null,
-  "completedAt": null
+  "completedAt": null,
+  "deletedAt": null,
+  "version": 1
 }</code></pre>
-  <p>List tasks one page at a time. The <code>X-Total-Count</code> response header has the total:</p>
-  <pre><code>curl -i "http://localhost:8080/tasks?limit=20&amp;offset=40"</code></pre>
+  <p>List tasks one page at a time. <code>X-Total-Count</code> has the total, and <code>X-Next-Cursor</code> is the <code>cursor</code> of the next page:</p>
+  <pre><code>curl -i "http://localhost:8080/api/v1/tasks?limit=20"</code></pre>
   <p>Search, filter and sort. The parameters can be combined:</p>
-  <pre><code>curl "http://localhost:8080/tasks?search=docs&amp;overdue=true&amp;sort=dueDate&amp;order=desc"</code></pre>
+  <pre><code>curl "http://localhost:8080/api/v1/tasks?search=docs&amp;overdue=true&amp;sort=dueDate&amp;order=desc"</code></pre>
   <p>Change only some fields with <code>PATCH</code>. Setting <code>Done</code> also sets <code>completedAt</code>:</p>
-  <pre><code>curl -X PATCH http://localhost:8080/tasks/1 \
+  <pre><code>curl -X PATCH http://localhost:8080/api/v1/tasks/1 \
   -H "Content-Type: application/json" \
   -d '{"status": "Done"}'</code></pre>
-  <p>Counts per status and the number of overdue tasks:</p>
-  <pre><code>curl http://localhost:8080/tasks/stats
-{"total":12,"todo":5,"inProgress":4,"done":3,"overdue":2}</code></pre>
+  <p>Change a task only if nobody else changed it first. An outdated version returns <code>412</code>:</p>
+  <pre><code>curl -X PATCH http://localhost:8080/api/v1/tasks/1 \
+  -H "Content-Type: application/json" -H 'If-Match: "v2"' \
+  -d '{"priority": "Low"}'</code></pre>
+  <p>Counts per status and priority, overdue and deleted tasks:</p>
+  <pre><code>curl http://localhost:8080/api/v1/tasks/stats
+{"total":12,"todo":5,"inProgress":4,"done":3,"overdue":2,
+ "byPriority":{"low":2,"medium":7,"high":2,"critical":1},"deleted":1}</code></pre>
   <p class="note">Invalid input returns <code>400</code> with the errors listed per field. <code>GET /version</code> reports the running version.</p>
 
   <h2>CI/CD</h2>
@@ -205,13 +217,13 @@
     <ol class="steps">
       <li><strong>Pull request:</strong> build, test, check that EF Core migrations match the model, fail on vulnerable NuGet packages, then build the image and smoke-test the running container (it must not run as root). Nothing is published.</li>
       <li><strong>Merge to main:</strong> the same checks run again, the image is published to GHCR as <code>edge</code> (a development build), and this page is redeployed.</li>
-      <li><strong>Version tag (<code>v1.2.0</code>):</strong> the release workflow checks the tag against the project version, tests, publishes the image as <code>1.2.0</code>, <code>1.2</code> and <code>latest</code>, and creates a GitHub Release with generated notes.</li>
+      <li><strong>Version tag (<code>v1.3.0</code>):</strong> the release workflow checks the tag against the project version, tests, publishes the image as <code>1.3.0</code>, <code>1.3</code> and <code>latest</code>, and creates a GitHub Release with generated notes.</li>
     </ol>
   </div>
   <p class="note">Workflows use minimal permissions and the built-in <code>GITHUB_TOKEN</code>. Third-party actions are pinned to commit SHAs and Dependabot proposes updates weekly.</p>
 
   <h2>Run it</h2>
-  <p>The image is published to the GitHub Container Registry by the pipeline. Pin a version such as <code>:1.2.0</code> for real use:</p>
+  <p>The image is published to the GitHub Container Registry by the pipeline. Pin a version such as <code>:1.3.0</code> for real use:</p>
   <pre><code>docker run --rm -p 8080:8080 -v task-tracker-data:/data ghcr.io/gurmeta/task-tracker-api:latest
 curl http://localhost:8080/health</code></pre>
   <p>Or run from source with the .NET 10 SDK:</p>
