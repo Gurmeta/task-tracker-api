@@ -19,6 +19,8 @@ public class AppDbContext(DbContextOptions<AppDbContext> options, CurrentUser? c
     public DbSet<TaskEvent> TaskEvents => Set<TaskEvent>();
     public DbSet<IdempotencyRecord> IdempotencyRecords => Set<IdempotencyRecord>();
     public DbSet<User> Users => Set<User>();
+    public DbSet<Webhook> Webhooks => Set<Webhook>();
+    public DbSet<WebhookDelivery> WebhookDeliveries => Set<WebhookDelivery>();
 
     // Applies to every DateTime property in the model.
     protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
@@ -87,6 +89,28 @@ public class AppDbContext(DbContextOptions<AppDbContext> options, CurrentUser? c
             entity.Property(u => u.DisplayName).HasMaxLength(64);
             entity.Property(u => u.Role).HasMaxLength(20);
             entity.HasIndex(u => u.Email).IsUnique();
+        });
+
+        modelBuilder.Entity<Webhook>(entity =>
+        {
+            entity.Property(w => w.OwnerId).HasMaxLength(32);
+            entity.Property(w => w.Name).HasMaxLength(64);
+            entity.Property(w => w.Url).HasMaxLength(2048);
+            entity.Property(w => w.Secret).HasMaxLength(128);
+            entity.HasIndex(w => w.OwnerId);
+
+            // Webhooks are never public: without a signed-in user none are visible.
+            entity.HasQueryFilter(OwnerFilter, w => w.OwnerId == UserId);
+        });
+
+        modelBuilder.Entity<WebhookDelivery>(entity =>
+        {
+            entity.Property(d => d.Event).HasMaxLength(32);
+            entity.Property(d => d.Status).HasMaxLength(16);
+            entity.Property(d => d.Error).HasMaxLength(200);
+            entity.Property(d => d.Signature).HasMaxLength(71);
+            entity.HasOne(d => d.Webhook).WithMany().HasForeignKey(d => d.WebhookId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasQueryFilter(OwnerFilter, d => d.Webhook!.OwnerId == UserId);
         });
     }
 }

@@ -249,7 +249,7 @@
       if (!body.name || !/^https?:\/\//.test(body.url ?? "")) return problem(400, "Validation failed", "A name and an http(s) URL are required.");
       const hook = { id: nextHookId++, name: body.name, url: body.url, events: body.events ?? [], secret: newId(), active: true, createdAt: iso(0) };
       hooks.push(hook);
-      return reply(201, publicHook(hook));
+      return reply(201, { ...publicHook(hook), secret: hook.secret });
     }
     if (path === "/api/v1/webhooks/deliveries") return reply(200, deliveries);
     const webhook = path.match(/^\/api\/v1\/webhooks\/(\d+)(\/test)?$/);

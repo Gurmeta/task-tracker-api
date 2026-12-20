@@ -86,7 +86,7 @@
       "wh.events": "Събития",
       "wh.add": "Добави Webhook",
       "wh.deliveries": "Логове на доставки",
-      "wh.testSim": "Тест (симулиран)",
+      "wh.testSim": "Тест",
       "wh.emptyHooks": "Няма регистрирани webhook абонаменти.",
       "wh.emptyDeliveries": "Още няма доставки. Натиснете „Тест“ или променете задача.",
       "events.title": "История на промените (Audit Feed)",
@@ -131,6 +131,7 @@
       "common.noDue": "Без срок",
       "common.deleted": "Изтрита",
       "common.private": "Лична",
+      "wh.secretOnce": "Ключ за подписа (показва се само веднъж)",
       "toast.sessionExpired": "Сесията изтече. Влезте отново.",
       "empty.col": "Няма задачи в тази колона.",
       "empty.list": "Няма задачи, отговарящи на филтрите.",
@@ -245,7 +246,7 @@
       "wh.events": "Events",
       "wh.add": "Add Webhook",
       "wh.deliveries": "Delivery Logs",
-      "wh.testSim": "Test (simulated)",
+      "wh.testSim": "Test",
       "wh.emptyHooks": "No webhook subscriptions registered.",
       "wh.emptyDeliveries": "No deliveries yet. Click Test or modify a task.",
       "events.title": "Change History (Audit Feed)",
@@ -290,6 +291,7 @@
       "common.noDue": "No due date",
       "common.deleted": "Deleted",
       "common.private": "Private",
+      "wh.secretOnce": "Signing secret (shown only once)",
       "toast.sessionExpired": "Your session expired. Sign in again.",
       "empty.col": "No tasks in this column.",
       "empty.list": "No tasks match the current filters.",
@@ -1560,6 +1562,8 @@
 
     document.getElementById("btn-logout").addEventListener("click", async () => {
       await apiFetch("/api/v1/auth/logout", { method: "POST" });
+      document.getElementById("wh-secret").textContent = "";
+      document.getElementById("wh-secret").hidden = true;
       state.authToken = null;
       state.authUser = null;
       updateAuthUI();
@@ -1600,6 +1604,10 @@
       }
       toast(t("toast.whAdded"), "ok");
       ev.target.reset();
+      // Set as text only, and cleared on sign-out.
+      const secretBox = document.getElementById("wh-secret");
+      secretBox.textContent = data.secret ? `${t("wh.secretOnce")}: ${data.secret}` : "";
+      secretBox.hidden = !data.secret;
       loadWebhooks();
     });
     document.getElementById("btn-refresh-hooks").addEventListener("click", loadWebhooks);

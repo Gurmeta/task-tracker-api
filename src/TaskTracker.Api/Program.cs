@@ -8,6 +8,7 @@ using TaskTracker.Api.Endpoints;
 using TaskTracker.Api.Observability;
 using TaskTracker.Api.Security;
 using TaskTracker.Api.Services;
+using TaskTracker.Api.Webhooks;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -49,6 +50,7 @@ var connectionString = builder.Configuration.GetConnectionString("Default")
 builder.Services.AddObservability();
 builder.Services.AddClientRateLimiting(builder.Configuration);
 builder.Services.AddAccounts();
+builder.Services.AddWebhooks();
 
 // Error responses (404, malformed JSON, unknown status filter, unexpected failures) get a
 // problem details JSON body instead of an empty one. The correlation id in it leads to the logs.
@@ -109,6 +111,7 @@ app.MapObservability();
 app.MapVersionEndpoint();
 app.MapTaskEndpoints();
 app.MapAuthEndpoints();
+app.MapWebhookEndpoints();
 
 app.Run();
 return 0;

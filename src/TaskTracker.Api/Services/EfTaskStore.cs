@@ -6,10 +6,12 @@ using TaskTracker.Api.Data;
 using TaskTracker.Api.Models;
 using TaskTracker.Api.Observability;
 using TaskTracker.Api.Security;
+using TaskTracker.Api.Webhooks;
 
 namespace TaskTracker.Api.Services;
 
-public class EfTaskStore(AppDbContext db, CorrelationContext correlation, TaskMetrics metrics, CurrentUser user)
+public class EfTaskStore(
+    AppDbContext db, CorrelationContext correlation, TaskMetrics metrics, CurrentUser user, WebhookQueue webhooks)
     : ITaskStore
 {
     private const int MaxAttempts = 5;
@@ -25,6 +27,9 @@ public class EfTaskStore(AppDbContext db, CorrelationContext correlation, TaskMe
     [
         nameof(TaskItem.Version), nameof(TaskItem.UpdatedAt), nameof(TaskItem.CompletedAt), nameof(TaskItem.DeletedAt)
     ];
+
+    // Webhook events of the running transaction. They are sent only once it is committed.
+    private readonly List<WebhookNotification> _pending = [];
 
     public async Task<IReadOnlyList<TaskItem>> GetAllAsync(TaskQuery query, CancellationToken ct) =>
         await Sort(After(Filter(query), query.Cursor), query).Skip(query.Offset).Take(query.Limit).ToListAsync(ct);
@@ -217,6 +222,7 @@ public class EfTaskStore(AppDbContext db, CorrelationContext correlation, TaskMe
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
         await AddWithEventAsync(task, ct);
         await transaction.CommitAsync(ct);
+        SendPending();
 
         metrics.RecordChange("created");
         return task;
@@ -256,6 +262,7 @@ public class EfTaskStore(AppDbContext db, CorrelationContext correlation, TaskMe
         });
         await db.SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);
+        SendPending();
 
         metrics.RecordChange("created");
         return new CreateResult(CreateOutcome.Created, task);
@@ -317,6 +324,7 @@ public class EfTaskStore(AppDbContext db, CorrelationContext correlation, TaskMe
                 if (!accepted)
                 {
                     db.ChangeTracker.Clear(); // drops the changes made so far
+                    _pending.Clear();
                     return new BulkChangeResult([], [], task.Id);
                 }
             }
@@ -384,11 +392,13 @@ public class EfTaskStore(AppDbContext db, CorrelationContext correlation, TaskMe
         for (var attempt = 1; ; attempt++)
         {
             await using var transaction = await db.Database.BeginTransactionAsync(ct);
+            _pending.Clear();
             try
             {
                 var result = await work();
                 await db.SaveChangesAsync(ct);
                 await transaction.CommitAsync(ct);
+                SendPending();
                 return result;
             }
             catch (DbUpdateConcurrencyException) when (attempt < MaxAttempts)
@@ -447,7 +457,25 @@ public class EfTaskStore(AppDbContext db, CorrelationContext correlation, TaskMe
         AddEvent(task, TaskEventAction.Deleted, []);
     }
 
-    private void AddEvent(TaskItem task, TaskEventAction action, List<FieldChange> changes) =>
+    private void SendPending()
+    {
+        _pending.ForEach(webhooks.Publish);
+        _pending.Clear();
+    }
+
+    private static string WebhookEvent(TaskEventAction action, List<FieldChange> changes) => action switch
+    {
+        TaskEventAction.Created => WebhookEvents.Created,
+        TaskEventAction.Restored => WebhookEvents.Restored,
+        TaskEventAction.Deleted or TaskEventAction.Purged => WebhookEvents.Deleted,
+        _ when changes.Any(c => c.Field == "status" && c.To == nameof(TaskItemStatus.Done)) => WebhookEvents.Completed,
+        _ => WebhookEvents.Updated
+    };
+
+    // Every change of a task passes here, for the history and for the webhooks.
+    private void AddEvent(TaskItem task, TaskEventAction action, List<FieldChange> changes)
+    {
+        _pending.Add(new WebhookNotification(WebhookEvent(action, changes), task));
         db.TaskEvents.Add(new TaskEvent
         {
             TaskId = task.Id,
@@ -459,6 +487,7 @@ public class EfTaskStore(AppDbContext db, CorrelationContext correlation, TaskMe
             ActorName = user.DisplayName,
             OwnerId = task.OwnerId
         });
+    }
 
     private static string? FormatValue(object? value) => value switch
     {

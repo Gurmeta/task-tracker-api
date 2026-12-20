@@ -7,9 +7,10 @@ namespace TaskTracker.Api.Security;
 public static class RateLimitingExtensions
 {
     public const string AuthPolicy = "auth";
+    public const string WebhookTestPolicy = "webhook-test";
 
     // One sliding window per client address. RateLimiting:PermitLimit = 0 turns the limit off.
-    // Sign-in and registration have a second, lower limit against password guessing.
+    // Sign-in, registration and webhook tests have a second, lower limit (RateLimiting:AuthPermitLimit).
     public static IServiceCollection AddClientRateLimiting(this IServiceCollection services, IConfiguration configuration)
     {
         var permitLimit = configuration.GetValue("RateLimiting:PermitLimit", 300);
@@ -37,18 +38,22 @@ public static class RateLimitingExtensions
                             QueueLimit = 0
                         }));
 
-            options.AddPolicy(AuthPolicy, http =>
-                authPermitLimit == 0
-                    ? RateLimitPartition.GetNoLimiter("off")
-                    : RateLimitPartition.GetSlidingWindowLimiter(
-                        http.Connection.RemoteIpAddress?.ToString() ?? "unknown",
-                        _ => new SlidingWindowRateLimiterOptions
-                        {
-                            PermitLimit = authPermitLimit,
-                            Window = window,
-                            SegmentsPerWindow = 6,
-                            QueueLimit = 0
-                        }));
+            // Each policy counts on its own: guessing passwords, and making the server call out.
+            foreach (var policy in new[] { AuthPolicy, WebhookTestPolicy })
+            {
+                options.AddPolicy(policy, http =>
+                    authPermitLimit == 0
+                        ? RateLimitPartition.GetNoLimiter("off")
+                        : RateLimitPartition.GetSlidingWindowLimiter(
+                            http.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+                            _ => new SlidingWindowRateLimiterOptions
+                            {
+                                PermitLimit = authPermitLimit,
+                                Window = window,
+                                SegmentsPerWindow = 6,
+                                QueueLimit = 0
+                            }));
+            }
 
             options.OnRejected = async (context, _) =>
             {
