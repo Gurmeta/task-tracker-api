@@ -10,7 +10,11 @@ public class MergePatchTests : ApiTestBase
 {
     private Task<TaskItem> CreateFullAsync() => CreateAsync(new
     {
-        title = "full", description = "text", dueDate = DateTime.UtcNow.AddDays(1), tags = new[] { "a" }, assignee = "Ada"
+        title = "full",
+        description = "text",
+        dueDate = DateTime.UtcNow.AddDays(1),
+        tags = new[] { "a" },
+        assignee = "Ada"
     });
 
     private Task<HttpResponseMessage> PatchAsync(int id, string json, string type = "application/merge-patch+json") =>
