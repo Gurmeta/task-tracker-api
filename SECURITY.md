@@ -6,8 +6,8 @@ Only the latest release receives security fixes.
 
 | Version | Supported |
 | ------- | --------- |
-| 1.x     | yes       |
-| < 1.0   | no        |
+| 2.x     | yes       |
+| < 2.0   | no        |
 
 ## Reporting a vulnerability
 
@@ -22,8 +22,11 @@ learning project maintained by one person, fixes are made on a best-effort basis
 
 ## Known limitations
 
-The API has no authentication or authorization, by design, and `/metrics` is open to everyone who can reach it. It is a learning project.
-Reports that only point out these missing features are not treated as vulnerabilities.
+By design, anyone who can reach the service can register, read and change public tasks, and read `/metrics`,
+`/api/v1/metrics/summary` and the OpenAPI document. There is no email verification, password reset or token
+revocation, and webhook secrets are stored in clear text in the database because they are needed for signing.
+Reports that only point out these limits are not treated as vulnerabilities. A way to reach another user's
+private data, or to make the server connect to an internal address, very much is.
 See "Scope and limitations" in the [README](README.md).
 
 ## Security practices in this repository
@@ -35,4 +38,6 @@ See "Scope and limitations" in the [README](README.md).
 - Images are published with the built-in `GITHUB_TOKEN`. No personal access tokens or other secrets are stored in the repository.
 - Requests are rate limited per client address, and responses have security headers.
 - The container runs as a non-root user, and CI fails if that changes.
+- Passwords are stored as salted hashes. Without a configured signing key a random one is used.
+- Webhooks connect only to public addresses, checked when the connection is made, and follow no redirects.
 - Configuration (such as the connection string) comes from environment variables, never from source code.

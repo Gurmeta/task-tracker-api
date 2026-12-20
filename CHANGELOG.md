@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-20
+
+### Added
+
+- Web console at `/`: board, list, API explorer, webhooks and metrics, in English and Bulgarian.
+- Accounts: `POST /api/v1/auth/register` and `login`, `GET me`, `POST logout`. Tasks created while signed in are private.
+- Webhooks with HMAC-SHA256 signatures, a delivery log, a test action and protection against server-side request forgery.
+- `PATCH` with `application/merge-patch+json`: `null` clears `description`, `dueDate`, `tags` or `assignee`.
+- `GET /api/v1/metrics/summary`.
+- History entries have `actorName`; tasks have `ownerId`.
+- A demo of the console on GitHub Pages and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+### Changed
+
+- **Breaking:** what a request returns now depends on who sends it. Private tasks, their history and statistics
+  are only visible to their owner, and `Idempotency-Key` values are separate per user.
+- **Breaking:** a request with an invalid `Authorization: Bearer` header is rejected with `401`.
+- The OpenAPI document at `/openapi/v1.json` is served in every environment, not only in Development.
+- `search` and `assignee` ignore case in any alphabet, not only A to Z.
+
+### Upgrading
+
+Two migrations run at the first start. Existing tasks, their history and idempotency keys are kept, and the tasks
+are public. Set `Auth__SigningKey` (at least 32 bytes) so that sign-ins survive restarts, and serve the service over
+TLS before people use accounts. Back up the `/data` volume first; going back to 1.3.0 with the upgraded database is
+not supported.
+
 ## [1.3.0] - 2026-12-20
 
 ### Added
@@ -107,7 +134,8 @@ First stable release.
 - Release workflow that publishes versioned images and a GitHub Release when a `v*` tag is pushed.
 - Dependabot updates for NuGet packages and GitHub Actions.
 
-[Unreleased]: https://github.com/Gurmeta/task-tracker-api/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/Gurmeta/task-tracker-api/compare/v2.0.0...HEAD
+[2.0.0]: https://github.com/Gurmeta/task-tracker-api/compare/v1.3.0...v2.0.0
 [1.3.0]: https://github.com/Gurmeta/task-tracker-api/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/Gurmeta/task-tracker-api/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/Gurmeta/task-tracker-api/compare/v1.0.1...v1.1.0

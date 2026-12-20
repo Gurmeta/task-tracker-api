@@ -1,0 +1,632 @@
+<!doctype html>
+<html lang="en" data-theme="silver">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Task Tracker API</title>
+  <meta name="description" content="Task management console for the Task Tracker API: Kanban board, list view, API explorer, webhooks and metrics.">
+  <meta property="og:title" content="Task Tracker API">
+  <meta property="og:description" content="Task management console and REST API built with .NET 10.">
+  <meta name="theme-color" content="#dde5ee">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232563b8'/%3E%3Cpath d='M9 17l5 5 9-11' fill='none' stroke='%23fff' stroke-width='3.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <!-- Softly blurred jellyfish ambient wallpaper layer -->
+  <div class="ambient-bg" aria-hidden="true">
+    <div class="ambient-image ambient-light"></div>
+    <div class="ambient-image ambient-dusk"></div>
+    <div class="ambient-bokeh"></div>
+    <div class="ambient-wash"></div>
+  </div>
+
+  <header class="topbar" role="banner">
+    <div class="topbar-inner">
+      <a href="#board" class="wordmark" data-view-link="board">TaskTracker</a>
+
+      <nav class="topnav" aria-label="Primary navigation">
+        <button type="button" class="nav-link is-active" data-view="board" data-i18n="nav.board">Board</button>
+        <button type="button" class="nav-link" data-view="list" data-i18n="nav.list">List</button>
+        <button type="button" class="nav-link" data-view="explorer" data-i18n="nav.explorer">API Explorer</button>
+        <button type="button" class="nav-link" data-view="webhooks" data-i18n="nav.webhooks">Webhooks</button>
+        <button type="button" class="nav-link" data-view="metrics" data-i18n="nav.metrics">Metrics</button>
+      </nav>
+
+      <div class="topbar-action">
+        <button type="button" id="btn-new-task" class="btn btn-primary" data-i18n="cta.newTask">New Task</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="shell">
+    <!-- Hero Showcase Strip -->
+    <section class="hero" aria-label="Overview">
+      <div class="hero-media" aria-hidden="true">
+        <img src="assets/vaio-hero.jpg" alt="">
+        <div class="hero-scrim"></div>
+      </div>
+      <div class="hero-content">
+        <div class="hero-copy">
+          <p class="hero-kicker" data-i18n="hero.kicker">REST API v2.0 · OpenAPI 3.1 · RFC 9457</p>
+          <h1 data-i18n="hero.title">Precision task management and API control</h1>
+          <p class="hero-lead" data-i18n="hero.lead">Full CRUD with JSON Merge Patch, optimistic concurrency (ETag), cursor pagination, audit history, HMAC webhooks, and live observability.</p>
+          <div class="hero-actions">
+            <button type="button" class="btn btn-primary" data-jump-view="explorer" data-i18n="hero.openExplorer">Open API Explorer</button>
+            <a href="openapi/v1.json" target="_blank" rel="noopener" class="btn btn-hero-ghost" data-i18n="hero.openApi">OpenAPI JSON</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tabular KPI Strip -->
+    <section class="kpi-strip" aria-label="Key indicators" id="kpi-strip">
+      <div class="kpi-item">
+        <span class="kpi-label" data-i18n="kpi.total">Total tasks</span>
+        <span class="kpi-value tabular" id="kpi-total">0</span>
+      </div>
+      <div class="kpi-item">
+        <span class="kpi-label" data-i18n="kpi.todo">To do</span>
+        <span class="kpi-value tabular" id="kpi-todo">0</span>
+      </div>
+      <div class="kpi-item">
+        <span class="kpi-label" data-i18n="kpi.progress">In progress</span>
+        <span class="kpi-value tabular" id="kpi-progress">0</span>
+      </div>
+      <div class="kpi-item">
+        <span class="kpi-label" data-i18n="kpi.done">Done</span>
+        <span class="kpi-value tabular" id="kpi-done">0</span>
+      </div>
+      <div class="kpi-item">
+        <span class="kpi-label" data-i18n="kpi.overdue">Overdue</span>
+        <span class="kpi-value tabular kpi-alert" id="kpi-overdue">0</span>
+      </div>
+      <div class="kpi-item">
+        <span class="kpi-label" data-i18n="kpi.critical">Critical</span>
+        <span class="kpi-value tabular kpi-warn" id="kpi-critical">0</span>
+      </div>
+    </section>
+
+    <!-- Workspace Control Toolbar -->
+    <section class="toolbar" aria-label="Filters and preferences">
+      <div class="toolbar-left">
+        <div class="search-field">
+          <input type="search" id="filter-search" placeholder="Search title, description, or tag..." data-i18n-placeholder="filter.search" aria-label="Search tasks">
+        </div>
+
+        <select id="filter-priority" aria-label="Filter by priority">
+          <option value="" data-i18n="filter.allPriorities">All priorities</option>
+          <option value="Critical">Critical</option>
+          <option value="High">High</option>
+          <option value="Medium">Medium</option>
+          <option value="Low">Low</option>
+        </select>
+
+        <input type="text" id="filter-tag" class="tag-filter" placeholder="Tag (e.g. api)" data-i18n-placeholder="filter.tag" aria-label="Filter by tag">
+
+        <select id="filter-sort" aria-label="Sort tasks">
+          <option value="id:asc" data-i18n="sort.idAsc">Sort: ID ↑</option>
+          <option value="id:desc" data-i18n="sort.idDesc">Sort: ID ↓</option>
+          <option value="priority:desc" data-i18n="sort.priorityDesc">Priority: Highest</option>
+          <option value="dueDate:asc" data-i18n="sort.dueAsc">Due date: Soonest</option>
+          <option value="dueDate:desc" data-i18n="sort.dueDesc">Due date: Latest</option>
+          <option value="title:asc" data-i18n="sort.titleAsc">Title: A–Z</option>
+          <option value="updatedAt:desc" data-i18n="sort.updatedDesc">Recently updated</option>
+        </select>
+
+        <button type="button" id="toggle-overdue" class="seg-btn" aria-pressed="false" data-i18n="filter.overdue">Overdue only</button>
+        <button type="button" id="toggle-deleted" class="seg-btn" aria-pressed="false" data-i18n="filter.deleted">Show deleted</button>
+      </div>
+
+      <div class="toolbar-right">
+        <!-- Language switch -->
+        <div class="segmented lang-switch" role="group" aria-label="Language switch">
+          <button type="button" class="seg-tab lang-btn is-active" data-lang="bg" title="Български">
+            <svg class="flag-icon" viewBox="0 0 24 16" aria-hidden="true">
+              <rect width="24" height="5.34" y="0" fill="#FFFFFF"/>
+              <rect width="24" height="5.34" y="5.33" fill="#00966E"/>
+              <rect width="24" height="5.34" y="10.66" fill="#D62612"/>
+            </svg>
+            <span>BG</span>
+          </button>
+          <button type="button" class="seg-tab lang-btn" data-lang="en" title="English">
+            <svg class="flag-icon" viewBox="0 0 24 16" aria-hidden="true">
+              <rect width="24" height="16" fill="#012169"/>
+              <path d="M0,0 L24,16 M24,0 L0,16" stroke="#FFFFFF" stroke-width="3"/>
+              <path d="M0,0 L24,16 M24,0 L0,16" stroke="#C8102E" stroke-width="1.4"/>
+              <path d="M12,0 V16 M0,8 H24" stroke="#FFFFFF" stroke-width="4.4"/>
+              <path d="M12,0 V16 M0,8 H24" stroke="#C8102E" stroke-width="2.4"/>
+            </svg>
+            <span>EN</span>
+          </button>
+        </div>
+
+        <!-- Theme switcher -->
+        <div class="segmented theme-switch" role="group" aria-label="Color theme">
+          <button type="button" class="seg-tab is-active" data-theme-opt="silver" data-i18n="theme.silver">Silver</button>
+          <button type="button" class="seg-tab" data-theme-opt="champagne" data-i18n="theme.champagne">Champagne</button>
+          <button type="button" class="seg-tab" data-theme-opt="graphite" data-i18n="theme.graphite">Graphite</button>
+        </div>
+
+        <button type="button" id="btn-auth" class="btn btn-surface btn-sm" data-i18n="auth.button">Sign in</button>
+      </div>
+    </section>
+
+    <!-- Bulk Action Bar -->
+    <section id="bulk-bar" class="bulk-bar is-hidden" aria-label="Bulk actions">
+      <span class="bulk-count tabular" id="bulk-count">Избрани: 0</span>
+      <select id="bulk-status" aria-label="Bulk status">
+        <option value="" data-i18n="bulk.status">Status...</option>
+        <option value="Todo">Todo</option>
+        <option value="InProgress">InProgress</option>
+        <option value="Done">Done</option>
+      </select>
+      <select id="bulk-priority" aria-label="Bulk priority">
+        <option value="" data-i18n="bulk.priority">Priority...</option>
+        <option value="Low">Low</option>
+        <option value="Medium">Medium</option>
+        <option value="High">High</option>
+        <option value="Critical">Critical</option>
+      </select>
+      <input type="text" id="bulk-tag" placeholder="Add tag" data-i18n-placeholder="bulk.tag" aria-label="Bulk tag">
+      <button type="button" id="btn-bulk-apply" class="btn btn-primary btn-sm" data-i18n="bulk.apply">Apply</button>
+      <button type="button" id="btn-bulk-delete" class="btn btn-danger btn-sm" data-i18n="bulk.delete">Delete selected</button>
+      <button type="button" id="btn-bulk-clear" class="btn btn-surface btn-sm" data-i18n="bulk.cancel">Cancel</button>
+    </section>
+
+    <!-- VIEW 1: KANBAN BOARD -->
+    <section id="view-board" class="view is-active" aria-label="Kanban board">
+      <div class="kanban-grid">
+        <div class="kanban-col" data-status="Todo">
+          <div class="kanban-col-head">
+            <h2 data-i18n="col.todo">To do</h2>
+            <span class="col-count tabular" id="count-Todo">0</span>
+          </div>
+          <div class="kanban-list" id="col-Todo" data-drop-status="Todo"></div>
+        </div>
+
+        <div class="kanban-col" data-status="InProgress">
+          <div class="kanban-col-head">
+            <h2 data-i18n="col.progress">In progress</h2>
+            <span class="col-count tabular" id="count-InProgress">0</span>
+          </div>
+          <div class="kanban-list" id="col-InProgress" data-drop-status="InProgress"></div>
+        </div>
+
+        <div class="kanban-col" data-status="Done">
+          <div class="kanban-col-head">
+            <h2 data-i18n="col.done">Done</h2>
+            <span class="col-count tabular" id="count-Done">0</span>
+          </div>
+          <div class="kanban-list" id="col-Done" data-drop-status="Done"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 2: DATA LIST -->
+    <section id="view-list" class="view" aria-label="Task list">
+      <div class="panel">
+        <div class="panel-head">
+          <div>
+            <h2 data-i18n="list.title">All tasks</h2>
+            <p class="muted" id="list-meta">0</p>
+          </div>
+          <div class="panel-actions">
+            <div class="segmented" role="group" aria-label="Pagination mode">
+              <button type="button" class="seg-tab is-active" data-paging-mode="offset">Offset</button>
+              <button type="button" class="seg-tab" data-paging-mode="cursor">Cursor</button>
+            </div>
+            <button type="button" id="btn-export-csv" class="btn btn-surface btn-sm" data-i18n="list.exportCsv">Export CSV</button>
+            <button type="button" id="btn-export-json" class="btn btn-surface btn-sm" data-i18n="list.exportJson">Export JSON</button>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th class="col-check"><input type="checkbox" id="check-all" aria-label="Select all"></th>
+                <th>ID</th>
+                <th data-i18n="th.title">Title</th>
+                <th data-i18n="th.status">Status</th>
+                <th data-i18n="th.priority">Priority</th>
+                <th data-i18n="th.tags">Tags</th>
+                <th data-i18n="th.due">Due</th>
+                <th>ETag</th>
+                <th class="text-right" data-i18n="th.actions">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="list-tbody"></tbody>
+          </table>
+        </div>
+
+        <div class="pagination-bar">
+          <div class="muted tabular" id="pagination-info">—</div>
+          <div class="pagination-actions">
+            <label class="inline-field">
+              <span data-i18n="list.limit">Limit</span>
+              <select id="page-limit">
+                <option value="5">5</option>
+                <option value="10" selected>10</option>
+                <option value="25">25</option>
+                <option value="50">50</option>
+              </select>
+            </label>
+            <button type="button" id="btn-page-prev" class="btn btn-surface btn-sm" data-i18n="list.prev">Previous</button>
+            <button type="button" id="btn-page-next" class="btn btn-surface btn-sm" data-i18n="list.next">Next</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 3: INTERACTIVE API EXPLORER -->
+    <section id="view-explorer" class="view" aria-label="API Explorer">
+      <div class="explorer-grid">
+        <aside class="panel explorer-sidebar">
+          <div class="panel-head">
+            <h2 data-i18n="exp.endpoints">Endpoints</h2>
+            <span class="muted tabular" id="explorer-count">0</span>
+          </div>
+          <div id="explorer-endpoints" class="endpoint-list"></div>
+        </aside>
+
+        <div class="panel explorer-console">
+          <div class="panel-head">
+            <div class="explorer-title">
+              <span class="method-label" id="exp-method">GET</span>
+              <code id="exp-path" class="mono">/api/v1/tasks</code>
+            </div>
+            <button type="button" id="btn-exp-send" class="btn btn-primary btn-sm" data-i18n="exp.send">Send Request</button>
+          </div>
+          <p class="muted" id="exp-summary"></p>
+
+          <div class="form-grid">
+            <label class="field">
+              <span data-i18n="exp.url">Full URL / path with query parameters</span>
+              <input type="text" id="exp-url" class="mono" value="/api/v1/tasks?limit=10">
+            </label>
+            <label class="field">
+              <span data-i18n="exp.idempotency">Idempotency-Key (optional for POST)</span>
+              <input type="text" id="exp-idempotency" class="mono" placeholder="req-2026-001">
+            </label>
+            <label class="field">
+              <span data-i18n="exp.ifMatch">If-Match ETag (optional for PUT/PATCH)</span>
+              <input type="text" id="exp-if-match" class="mono" placeholder='"v1"'>
+            </label>
+            <label class="field">
+              <span data-i18n="exp.correlation">X-Correlation-Id (optional)</span>
+              <input type="text" id="exp-correlation" class="mono" placeholder="auto">
+            </label>
+          </div>
+
+          <label class="field" id="exp-body-wrap">
+            <span data-i18n="exp.body">JSON request body</span>
+            <textarea id="exp-body" class="mono code-area" rows="7" spellcheck="false"></textarea>
+          </label>
+
+          <div class="curl-box">
+            <div class="curl-head">
+              <span class="muted" data-i18n="exp.curl">cURL command</span>
+              <button type="button" id="btn-copy-curl" class="btn btn-surface btn-sm" data-i18n="exp.copy">Copy</button>
+            </div>
+            <pre id="exp-curl" class="mono code-pre"></pre>
+          </div>
+
+          <div class="response-box">
+            <div class="response-head">
+              <span id="exp-status" class="mono"></span>
+              <span id="exp-duration" class="muted mono tabular"></span>
+            </div>
+            <pre id="exp-headers" class="mono code-pre is-compact"></pre>
+            <pre id="exp-response" class="mono code-pre"></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 4: WEBHOOKS & AUDIT EVENTS -->
+    <section id="view-webhooks" class="view" aria-label="Webhooks and events">
+      <div class="split-grid">
+        <div class="panel">
+          <div class="panel-head">
+            <h2 data-i18n="wh.title">Webhook Subscriptions</h2>
+            <span class="muted">HMAC-SHA256</span>
+          </div>
+
+          <form id="webhook-form" class="webhook-form">
+            <div class="form-grid">
+              <label class="field">
+                <span data-i18n="wh.name">Name</span>
+                <input type="text" id="wh-name" required placeholder="CI Notify">
+              </label>
+              <label class="field">
+                <span data-i18n="wh.url">Target URL (http/https)</span>
+                <input type="url" id="wh-url" required placeholder="https://example.com/hook">
+              </label>
+            </div>
+            <div class="field">
+              <span data-i18n="wh.events">Events</span>
+              <div class="event-checks" id="wh-events">
+                <label><input type="checkbox" value="task.created" checked> task.created</label>
+                <label><input type="checkbox" value="task.updated" checked> task.updated</label>
+                <label><input type="checkbox" value="task.completed" checked> task.completed</label>
+                <label><input type="checkbox" value="task.deleted"> task.deleted</label>
+                <label><input type="checkbox" value="task.restored"> task.restored</label>
+              </div>
+            </div>
+            <button type="submit" class="btn btn-primary btn-sm" data-i18n="wh.add">Add Webhook</button>
+          </form>
+
+          <p id="wh-secret" class="muted mono" hidden></p>
+          <div id="webhook-list" class="stack-list"></div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <h2 data-i18n="wh.deliveries">Delivery Logs</h2>
+            <button type="button" id="btn-refresh-hooks" class="btn btn-surface btn-sm" data-i18n="common.refresh">Refresh</button>
+          </div>
+          <div id="delivery-list" class="stack-list"></div>
+        </div>
+      </div>
+
+      <div class="panel panel-spaced">
+        <div class="panel-head">
+          <h2 data-i18n="events.title">Change History (Audit Feed)</h2>
+          <button type="button" id="btn-refresh-events" class="btn btn-surface btn-sm" data-i18n="common.refresh">Refresh</button>
+        </div>
+        <div id="events-list" class="stack-list"></div>
+      </div>
+    </section>
+
+    <!-- VIEW 5: OBSERVABILITY & METRICS -->
+    <section id="view-metrics" class="view" aria-label="Observability and metrics">
+      <div class="kpi-strip kpi-strip-4" id="metrics-kpis">
+        <div class="kpi-item">
+          <span class="kpi-label" data-i18n="m.requests">Total requests</span>
+          <span class="kpi-value tabular" id="m-requests">0</span>
+        </div>
+        <div class="kpi-item">
+          <span class="kpi-label" data-i18n="m.avg">Average latency</span>
+          <span class="kpi-value tabular" id="m-avg">0 ms</span>
+        </div>
+        <div class="kpi-item">
+          <span class="kpi-label" data-i18n="m.p95">P95 latency</span>
+          <span class="kpi-value tabular" id="m-p95">0 ms</span>
+        </div>
+        <div class="kpi-item">
+          <span class="kpi-label">Rate Limit (429)</span>
+          <span class="kpi-value tabular" id="m-429">0</span>
+        </div>
+      </div>
+
+      <div class="split-grid panel-spaced">
+        <div class="panel">
+          <div class="panel-head">
+            <h2 data-i18n="m.healthTitle">Health Probes &amp; Status Breakdown</h2>
+            <button type="button" id="btn-refresh-metrics" class="btn btn-surface btn-sm" data-i18n="common.refresh">Refresh</button>
+          </div>
+          <div class="health-grid" id="health-grid"></div>
+          <div id="status-bars" class="bar-list"></div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <h2>Prometheus /metrics</h2>
+            <a href="metrics" target="_blank" rel="noopener" class="btn btn-surface btn-sm" data-i18n="m.openRaw">Open raw</a>
+          </div>
+          <pre id="prom-output" class="mono code-pre code-tall"></pre>
+        </div>
+      </div>
+
+      <div class="panel panel-spaced">
+        <div class="panel-head">
+          <h2 data-i18n="m.logsTitle">Recent Structured Requests</h2>
+          <span class="muted">X-Correlation-Id</span>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th data-i18n="m.thTime">Time</th>
+                <th data-i18n="m.thMethod">Method</th>
+                <th data-i18n="m.thPath">Path</th>
+                <th data-i18n="m.thStatus">Status</th>
+                <th class="text-right" data-i18n="m.thDuration">Duration (ms)</th>
+                <th>Correlation ID</th>
+              </tr>
+            </thead>
+            <tbody id="logs-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <footer class="site-footer">
+      <div class="footer-left">
+        <span>Task Tracker API v2.0</span>
+        <span aria-hidden="true">·</span>
+        <span data-i18n="footer.storage">SQLite storage through EF Core</span>
+      </div>
+      <div class="footer-links">
+        <a href="openapi/v1.json" target="_blank" rel="noopener">OpenAPI</a>
+        <a href="health/ready" target="_blank" rel="noopener">Readiness</a>
+        <a href="metrics" target="_blank" rel="noopener">Metrics</a>
+      </div>
+    </footer>
+  </main>
+
+  <!-- Create Task Modal -->
+  <div id="modal-create" class="modal-backdrop is-hidden" role="dialog" aria-modal="true" aria-labelledby="modal-create-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="modal-create-title" data-i18n="create.title">New Task</h2>
+        <button type="button" class="btn btn-surface btn-sm" data-close-modal="modal-create" data-i18n="common.close">Close</button>
+      </div>
+      <form id="create-task-form" class="modal-body">
+        <label class="field">
+          <span data-i18n="create.fieldTitle">Title *</span>
+          <input type="text" id="create-title" required maxlength="100" data-i18n-placeholder="create.phTitle" placeholder="e.g. Add JWT middleware">
+        </label>
+        <label class="field">
+          <span data-i18n="create.fieldDesc">Description</span>
+          <textarea id="create-desc" rows="3" maxlength="500" data-i18n-placeholder="create.phDesc" placeholder="Context, acceptance criteria..."></textarea>
+        </label>
+        <div class="form-grid">
+          <label class="field">
+            <span data-i18n="th.priority">Priority</span>
+            <select id="create-priority">
+              <option value="Low">Low</option>
+              <option value="Medium" selected>Medium</option>
+              <option value="High">High</option>
+              <option value="Critical">Critical</option>
+            </select>
+          </label>
+          <label class="field">
+            <span data-i18n="create.fieldDue">Due date</span>
+            <input type="date" id="create-due">
+          </label>
+          <label class="field">
+            <span data-i18n="create.fieldTags">Tags (comma-separated)</span>
+            <input type="text" id="create-tags" placeholder="backend, security">
+          </label>
+          <label class="field">
+            <span data-i18n="create.fieldAssignee">Assignee</span>
+            <input type="text" id="create-assignee" maxlength="64" placeholder="Elena">
+          </label>
+        </div>
+        <label class="field">
+          <span data-i18n="create.fieldIdem">Idempotency-Key (optional)</span>
+          <input type="text" id="create-idempotency" class="mono" data-i18n-placeholder="create.phIdem" placeholder="prevents duplicates on retries">
+        </label>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-surface" data-close-modal="modal-create" data-i18n="common.cancel">Cancel</button>
+          <button type="submit" class="btn btn-primary" data-i18n="create.submit">Create task</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Auth Modal -->
+  <div id="modal-auth" class="modal-backdrop is-hidden" role="dialog" aria-modal="true" aria-labelledby="modal-auth-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="modal-auth-title" data-i18n="auth.title">Account &amp; Authentication</h2>
+        <button type="button" class="btn btn-surface btn-sm" data-close-modal="modal-auth" data-i18n="common.close">Close</button>
+      </div>
+      <div class="modal-body" id="auth-signed-in" hidden>
+        <p><span data-i18n="auth.signedInAs">Signed in as</span> <strong id="auth-user-name"></strong> (<span id="auth-user-email" class="mono"></span>) · <span id="auth-user-role"></span></p>
+        <p class="muted" data-i18n="auth.memNote">Token is held strictly in page memory (Bearer Authorization).</p>
+        <div class="modal-actions">
+          <button type="button" id="btn-logout" class="btn btn-danger" data-i18n="auth.logout">Sign out</button>
+        </div>
+      </div>
+      <div class="modal-body" id="auth-signed-out">
+        <div class="segmented auth-tabs" role="tablist">
+          <button type="button" class="seg-tab is-active" data-auth-mode="login" data-i18n="auth.login">Sign in</button>
+          <button type="button" class="seg-tab" data-auth-mode="register" data-i18n="auth.register">Register</button>
+        </div>
+        <form id="auth-form" class="stack-form">
+          <label class="field" id="auth-name-wrap" hidden>
+            <span data-i18n="auth.name">Display name</span>
+            <input type="text" id="auth-name" maxlength="64" placeholder="Gurmeta">
+          </label>
+          <label class="field">
+            <span data-i18n="auth.email">Email</span>
+            <input type="email" id="auth-email" required placeholder="name@example.com">
+          </label>
+          <label class="field">
+            <span data-i18n="auth.password">Password (min 10 characters)</span>
+            <input type="password" id="auth-password" required minlength="10" maxlength="128" placeholder="••••••••">
+          </label>
+          <p class="muted" data-i18n="auth.publicNote">Without signing in you work in the shared public workspace.</p>
+          <div class="modal-actions">
+            <button type="submit" id="btn-auth-submit" class="btn btn-primary" data-i18n="auth.login">Sign in</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- Slide-over Task Detail / Merge Patch / History Drawer -->
+  <div id="drawer-backdrop" class="drawer-backdrop is-hidden">
+    <aside class="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title">
+      <div class="modal-head">
+        <div>
+          <h2 id="drawer-title">Task</h2>
+          <p class="muted mono" id="drawer-meta"></p>
+        </div>
+        <button type="button" class="btn btn-surface btn-sm" id="btn-close-drawer" data-i18n="common.close">Close</button>
+      </div>
+      <div class="drawer-body">
+        <form id="edit-task-form" class="stack-form">
+          <label class="field">
+            <span data-i18n="th.title">Title</span>
+            <input type="text" id="edit-title" required maxlength="100">
+          </label>
+          <label class="field">
+            <span class="field-row">
+              <span data-i18n="create.fieldDesc">Description</span>
+              <button type="button" class="link-btn" id="btn-clear-desc" data-i18n="drawer.clearNull">Clear (null)</button>
+            </span>
+            <textarea id="edit-desc" rows="3" maxlength="500"></textarea>
+          </label>
+          <div class="form-grid">
+            <label class="field">
+              <span data-i18n="th.status">Status</span>
+              <select id="edit-status">
+                <option value="Todo">Todo</option>
+                <option value="InProgress">InProgress</option>
+                <option value="Done">Done</option>
+              </select>
+            </label>
+            <label class="field">
+              <span data-i18n="th.priority">Priority</span>
+              <select id="edit-priority">
+                <option value="Low">Low</option>
+                <option value="Medium">Medium</option>
+                <option value="High">High</option>
+                <option value="Critical">Critical</option>
+              </select>
+            </label>
+            <label class="field">
+              <span class="field-row">
+                <span data-i18n="create.fieldDue">Due date</span>
+                <button type="button" class="link-btn" id="btn-clear-due" data-i18n="drawer.clearNull">Clear (null)</button>
+              </span>
+              <input type="date" id="edit-due">
+            </label>
+            <label class="field">
+              <span class="field-row">
+                <span data-i18n="create.fieldAssignee">Assignee</span>
+                <button type="button" class="link-btn" id="btn-clear-assignee" data-i18n="drawer.clear">Clear</button>
+              </span>
+              <input type="text" id="edit-assignee" maxlength="64">
+            </label>
+          </div>
+          <label class="field">
+            <span data-i18n="create.fieldTags">Tags (comma-separated)</span>
+            <input type="text" id="edit-tags" placeholder="api, backend">
+          </label>
+
+          <div class="drawer-actions">
+            <button type="submit" class="btn btn-primary btn-sm" data-i18n="drawer.save">Save (PATCH + ETag)</button>
+            <button type="button" id="btn-test-stale" class="btn btn-surface btn-sm" data-i18n="drawer.testStale">Test 412 ETag</button>
+            <button type="button" id="btn-task-restore" class="btn btn-surface btn-sm is-hidden" data-i18n="drawer.restore">Restore</button>
+            <button type="button" id="btn-task-delete" class="btn btn-danger btn-sm" data-i18n="drawer.deleteSoft">Delete (Soft)</button>
+          </div>
+        </form>
+
+        <section class="drawer-section">
+          <h3 data-i18n="drawer.history">Change History</h3>
+          <div id="drawer-history" class="stack-list"></div>
+        </section>
+      </div>
+    </aside>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="true"></div>
+
+  <script src="app.js" defer></script>
+</body>
+</html>

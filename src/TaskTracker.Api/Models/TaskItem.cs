@@ -35,4 +35,7 @@ public class TaskItem
 
     // Grows by one with every change. Clients see it as the ETag.
     public int Version { get; set; } = 1;
+
+    // The user who created the task while signed in. Null means the task is public.
+    public string? OwnerId { get; set; }
 }

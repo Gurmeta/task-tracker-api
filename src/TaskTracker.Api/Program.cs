@@ -1,12 +1,14 @@
 using System.Text.Json.Serialization;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.OpenApi;
 using TaskTracker.Api;
 using TaskTracker.Api.Data;
 using TaskTracker.Api.Endpoints;
 using TaskTracker.Api.Observability;
 using TaskTracker.Api.Security;
 using TaskTracker.Api.Services;
+using TaskTracker.Api.Webhooks;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -22,6 +24,15 @@ builder.Services.AddOpenApi(options =>
     {
         document.Info.Version = AppVersion.Current;
         document.Servers?.Clear();
+        document.Components ??= new OpenApiComponents();
+        document.Components.SecuritySchemes ??= new Dictionary<string, IOpenApiSecurityScheme>();
+        document.Components.SecuritySchemes["Bearer"] = new OpenApiSecurityScheme
+        {
+            Type = SecuritySchemeType.Http,
+            Scheme = "bearer",
+            BearerFormat = "JWT",
+            Description = "Optional. Signed-in users also see and create their private tasks."
+        };
         return Task.CompletedTask;
     }));
 
@@ -38,6 +49,8 @@ var connectionString = builder.Configuration.GetConnectionString("Default")
 // Correlation ids, metrics and health checks.
 builder.Services.AddObservability();
 builder.Services.AddClientRateLimiting(builder.Configuration);
+builder.Services.AddAccounts();
+builder.Services.AddWebhooks();
 
 // Error responses (404, malformed JSON, unknown status filter, unexpected failures) get a
 // problem details JSON body instead of an empty one. The correlation id in it leads to the logs.
@@ -50,6 +63,9 @@ builder.Services.AddDbContext<AppDbContext>(options => options.UseSqlite(connect
 builder.Services.AddScoped<ITaskStore, EfTaskStore>();
 
 var app = builder.Build();
+
+// Fails here, not on the first sign-in, if the signing key is too short.
+app.Services.GetRequiredService<TokenIssuer>();
 
 // Create or update the database schema at startup by applying pending migrations.
 try
@@ -72,22 +88,30 @@ catch (SqliteException ex)
 app.UseMiddleware<CorrelationMiddleware>();
 app.UseSecurityHeaders();
 
-if (app.Environment.IsDevelopment())
-{
-    app.MapOpenApi();
-}
-else
+if (!app.Environment.IsDevelopment())
 {
     // Unhandled exceptions become a generic 500 problem details body; no stack trace leaks.
     app.UseExceptionHandler();
 }
 
 app.UseStatusCodePages();
-app.UseRateLimiter();
 
+// The web console. Its files are served before routing and rate limiting, so loading
+// the page does not use up the client's request allowance.
+app.UseDefaultFiles();
+app.UseStaticFiles();
+app.UseRouting();
+app.UseRateLimiter();
+app.UseAuthentication();
+app.UseCurrentUser();
+
+// The API description is public: the console's API Explorer is built from it.
+app.MapOpenApi();
 app.MapObservability();
 app.MapVersionEndpoint();
 app.MapTaskEndpoints();
+app.MapAuthEndpoints();
+app.MapWebhookEndpoints();
 
 app.Run();
 return 0;

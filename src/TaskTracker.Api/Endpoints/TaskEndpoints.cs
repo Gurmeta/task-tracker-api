@@ -11,8 +11,8 @@ public static class TaskEndpoints
 {
     // Task requests are tiny (a title and a description). Anything bigger is rejected with 413.
     private const long MaxRequestBodyBytes = 64 * 1024;
+    private const string MergePatch = "application/merge-patch+json";
 
-    // Extension method: lets Program.cs call app.MapTaskEndpoints().
     public static IEndpointRouteBuilder MapTaskEndpoints(this IEndpointRouteBuilder routes)
     {
         MapTasks(routes, "/api/v1/tasks");
@@ -178,8 +178,26 @@ public static class TaskEndpoints
                 return ValidationError("title", "The title cannot be empty.");
             }
 
-            if (title is null && request.Description is null && request.Status is null && request.DueDate is null
-                && request.Priority is null && request.Tags is null && request.Assignee is null)
+            var merge = http.Request.ContentType?.StartsWith(MergePatch, StringComparison.OrdinalIgnoreCase) == true;
+            if (merge && request.HasTitle && request.Title is null)
+            {
+                return ValidationError("title", "The title cannot be removed.");
+            }
+
+            if (merge && ((request.HasStatus && request.Status is null) || (request.HasPriority && request.Priority is null)))
+            {
+                return ValidationError(
+                    request.HasStatus && request.Status is null ? "status" : "priority", "This property cannot be removed.");
+            }
+
+            // With a merge patch a property that was sent counts even when it is null.
+            var description = request.Description is not null || (merge && request.HasDescription);
+            var dueDate = request.DueDate is not null || (merge && request.HasDueDate);
+            var tags = request.Tags is not null || (merge && request.HasTags);
+            var assignee = request.Assignee is not null || (merge && request.HasAssignee);
+
+            if (title is null && request.Status is null && request.Priority is null
+                && !description && !dueDate && !tags && !assignee)
             {
                 return ValidationError(
                     "", "Send at least one of: title, description, status, dueDate, priority, tags, assignee.");
@@ -188,17 +206,35 @@ public static class TaskEndpoints
             var result = await store.UpdateAsync(id, task =>
             {
                 task.Title = title ?? task.Title;
-                task.Description = request.Description?.Trim() ?? task.Description;
                 task.Status = request.Status ?? task.Status;
-                task.DueDate = request.DueDate ?? task.DueDate;
                 task.Priority = request.Priority ?? task.Priority;
-                task.Tags = request.Tags is null ? task.Tags : TagListAttribute.Normalize(request.Tags);
-                task.Assignee = request.Assignee is null ? task.Assignee : NullIfBlank(request.Assignee);
+                if (description)
+                {
+                    task.Description = request.Description?.Trim();
+                }
+
+                if (dueDate)
+                {
+                    task.DueDate = request.DueDate;
+                }
+
+                if (tags)
+                {
+                    task.Tags = TagListAttribute.Normalize(request.Tags);
+                }
+
+                if (assignee)
+                {
+                    task.Assignee = NullIfBlank(request.Assignee);
+                }
             }, IfMatch.Parse(ifMatch), ct);
             return ToResponse(http, id, result);
         })
             .WithSummary("Change only the properties that are sent")
-            .WithDescription("Supports `If-Match` in the same way as `PUT`.")
+            .WithDescription(
+                "With `Content-Type: application/merge-patch+json` a `null` clears description, dueDate, tags or " +
+                "assignee. Supports `If-Match` in the same way as `PUT`.")
+            .Accepts<PatchTaskRequest>("application/json", MergePatch)
             .Produces<TaskItem>(StatusCodes.Status200OK)
             .ProducesValidationProblem()
             .ProducesProblem(StatusCodes.Status404NotFound)

@@ -5,10 +5,14 @@ using Microsoft.EntityFrameworkCore;
 using TaskTracker.Api.Data;
 using TaskTracker.Api.Models;
 using TaskTracker.Api.Observability;
+using TaskTracker.Api.Security;
+using TaskTracker.Api.Webhooks;
 
 namespace TaskTracker.Api.Services;
 
-public class EfTaskStore(AppDbContext db, CorrelationContext correlation, TaskMetrics metrics) : ITaskStore
+public class EfTaskStore(
+    AppDbContext db, CorrelationContext correlation, TaskMetrics metrics, CurrentUser user, WebhookQueue webhooks)
+    : ITaskStore
 {
     private const int MaxAttempts = 5;
     private static readonly TimeSpan IdempotencyLifetime = TimeSpan.FromHours(24);
@@ -23,6 +27,9 @@ public class EfTaskStore(AppDbContext db, CorrelationContext correlation, TaskMe
     [
         nameof(TaskItem.Version), nameof(TaskItem.UpdatedAt), nameof(TaskItem.CompletedAt), nameof(TaskItem.DeletedAt)
     ];
+
+    // Webhook events of the running transaction. They are sent only once it is committed.
+    private readonly List<WebhookNotification> _pending = [];
 
     public async Task<IReadOnlyList<TaskItem>> GetAllAsync(TaskQuery query, CancellationToken ct) =>
         await Sort(After(Filter(query), query.Cursor), query).Skip(query.Offset).Take(query.Limit).ToListAsync(ct);
@@ -62,7 +69,7 @@ public class EfTaskStore(AppDbContext db, CorrelationContext correlation, TaskMe
                 PriorityCount(TaskPriority.Medium),
                 PriorityCount(TaskPriority.High),
                 PriorityCount(TaskPriority.Critical)),
-            await db.Tasks.IgnoreQueryFilters().CountAsync(t => t.DeletedAt != null, ct));
+            await Tasks(includeDeleted: true).CountAsync(t => t.DeletedAt != null, ct));
     }
 
     private IQueryable<TaskItem> Filter(TaskQuery q)
@@ -76,14 +83,13 @@ public class EfTaskStore(AppDbContext db, CorrelationContext correlation, TaskMe
 
         if (!string.IsNullOrWhiteSpace(q.Search))
         {
-            // LIKE is case-insensitive for ASCII in SQLite. % and _ typed by the client are escaped
-            // so they are searched for literally instead of acting as wildcards.
-            var pattern = $"%{EscapeLike(q.Search.Trim())}%";
+            SqliteText.Register(db);
+            var term = q.Search.Trim();
             query = query.Where(t =>
-                EF.Functions.Like(t.Title, pattern, "\\") ||
-                (t.Description != null && EF.Functions.Like(t.Description, pattern, "\\")) ||
-                (t.Assignee != null && EF.Functions.Like(t.Assignee, pattern, "\\")) ||
-                t.Tags.Any(tag => EF.Functions.Like(tag, pattern, "\\")));
+                SqliteText.Contains(t.Title, term) ||
+                SqliteText.Contains(t.Description, term) ||
+                SqliteText.Contains(t.Assignee, term) ||
+                t.Tags.Any(tag => SqliteText.Contains(tag, term)));
         }
 
         if (q.Priority is { } priority)
@@ -99,9 +105,9 @@ public class EfTaskStore(AppDbContext db, CorrelationContext correlation, TaskMe
 
         if (!string.IsNullOrWhiteSpace(q.Assignee))
         {
-            // LIKE without wildcards: equality that ignores ASCII case.
-            var assignee = EscapeLike(q.Assignee.Trim());
-            query = query.Where(t => t.Assignee != null && EF.Functions.Like(t.Assignee, assignee, "\\"));
+            SqliteText.Register(db);
+            var assignee = q.Assignee.Trim();
+            query = query.Where(t => SqliteText.Same(t.Assignee, assignee));
         }
 
         if (q.Overdue)
@@ -199,11 +205,8 @@ public class EfTaskStore(AppDbContext db, CorrelationContext correlation, TaskMe
         _ => query.OrderBy(t => t.Id)
     };
 
-    private static string EscapeLike(string value) =>
-        value.Replace(@"\", @"\\").Replace("%", @"\%").Replace("_", @"\_");
-
     private IQueryable<TaskItem> Tasks(bool includeDeleted) =>
-        includeDeleted ? db.Tasks.IgnoreQueryFilters() : db.Tasks;
+        includeDeleted ? db.Tasks.IgnoreQueryFilters([AppDbContext.SoftDeleteFilter]) : db.Tasks;
 
     public async Task<TaskItem?> GetByIdAsync(int id, CancellationToken ct, bool includeDeleted = false) =>
         await Tasks(includeDeleted).AsNoTracking().FirstOrDefaultAsync(t => t.Id == id, ct);
@@ -215,6 +218,7 @@ public class EfTaskStore(AppDbContext db, CorrelationContext correlation, TaskMe
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
         await AddWithEventAsync(task, ct);
         await transaction.CommitAsync(ct);
+        SendPending();
 
         metrics.RecordChange("created");
         return task;
@@ -230,8 +234,9 @@ public class EfTaskStore(AppDbContext db, CorrelationContext correlation, TaskMe
         var oldest = DateTime.UtcNow - IdempotencyLifetime;
         await db.IdempotencyRecords.Where(r => r.CreatedAt < oldest).ExecuteDeleteAsync(ct);
 
+        var owner = user.Id ?? string.Empty;
         var existing = await db.IdempotencyRecords.AsNoTracking()
-            .FirstOrDefaultAsync(r => r.Key == idempotencyKey, ct);
+            .FirstOrDefaultAsync(r => r.OwnerId == owner && r.Key == idempotencyKey, ct);
         if (existing is not null)
         {
             await transaction.CommitAsync(ct);
@@ -245,6 +250,7 @@ public class EfTaskStore(AppDbContext db, CorrelationContext correlation, TaskMe
         db.IdempotencyRecords.Add(new IdempotencyRecord
         {
             Key = idempotencyKey,
+            OwnerId = owner,
             RequestHash = requestHash,
             TaskId = task.Id,
             Response = JsonSerializer.Serialize(task, StoredJson),
@@ -252,6 +258,7 @@ public class EfTaskStore(AppDbContext db, CorrelationContext correlation, TaskMe
         });
         await db.SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);
+        SendPending();
 
         metrics.RecordChange("created");
         return new CreateResult(CreateOutcome.Created, task);
@@ -259,6 +266,7 @@ public class EfTaskStore(AppDbContext db, CorrelationContext correlation, TaskMe
 
     private async Task AddWithEventAsync(TaskItem task, CancellationToken ct)
     {
+        task.OwnerId = user.Id;
         task.CreatedAt = DateTime.UtcNow;
         task.CompletedAt = task.Status == TaskItemStatus.Done ? task.CreatedAt : null;
         db.Tasks.Add(task);
@@ -312,6 +320,7 @@ public class EfTaskStore(AppDbContext db, CorrelationContext correlation, TaskMe
                 if (!accepted)
                 {
                     db.ChangeTracker.Clear(); // drops the changes made so far
+                    _pending.Clear();
                     return new BulkChangeResult([], [], task.Id);
                 }
             }
@@ -379,11 +388,13 @@ public class EfTaskStore(AppDbContext db, CorrelationContext correlation, TaskMe
         for (var attempt = 1; ; attempt++)
         {
             await using var transaction = await db.Database.BeginTransactionAsync(ct);
+            _pending.Clear();
             try
             {
                 var result = await work();
                 await db.SaveChangesAsync(ct);
                 await transaction.CommitAsync(ct);
+                SendPending();
                 return result;
             }
             catch (DbUpdateConcurrencyException) when (attempt < MaxAttempts)
@@ -398,7 +409,7 @@ public class EfTaskStore(AppDbContext db, CorrelationContext correlation, TaskMe
         var previousStatus = task.Status;
         change(task);
 
-        // EF Core remembers the values it loaded, so it can tell what is different now.
+        // The change tracker has the loaded values, so the history lists only real differences.
         var changes = db.Entry(task).Properties
             .Where(p => p.IsModified && !NotInHistory.Contains(p.Metadata.Name))
             .Select(p => new FieldChange
@@ -442,7 +453,25 @@ public class EfTaskStore(AppDbContext db, CorrelationContext correlation, TaskMe
         AddEvent(task, TaskEventAction.Deleted, []);
     }
 
-    private void AddEvent(TaskItem task, TaskEventAction action, List<FieldChange> changes) =>
+    private void SendPending()
+    {
+        _pending.ForEach(webhooks.Publish);
+        _pending.Clear();
+    }
+
+    private static string WebhookEvent(TaskEventAction action, List<FieldChange> changes) => action switch
+    {
+        TaskEventAction.Created => WebhookEvents.Created,
+        TaskEventAction.Restored => WebhookEvents.Restored,
+        TaskEventAction.Deleted or TaskEventAction.Purged => WebhookEvents.Deleted,
+        _ when changes.Any(c => c.Field == "status" && c.To == nameof(TaskItemStatus.Done)) => WebhookEvents.Completed,
+        _ => WebhookEvents.Updated
+    };
+
+    // Every change of a task passes here, for the history and for the webhooks.
+    private void AddEvent(TaskItem task, TaskEventAction action, List<FieldChange> changes)
+    {
+        _pending.Add(new WebhookNotification(WebhookEvent(action, changes), task));
         db.TaskEvents.Add(new TaskEvent
         {
             TaskId = task.Id,
@@ -450,8 +479,11 @@ public class EfTaskStore(AppDbContext db, CorrelationContext correlation, TaskMe
             Action = action,
             Changes = changes,
             Timestamp = DateTime.UtcNow,
-            CorrelationId = correlation.Id
+            CorrelationId = correlation.Id,
+            ActorName = user.DisplayName,
+            OwnerId = task.OwnerId
         });
+    }
 
     private static string? FormatValue(object? value) => value switch
     {

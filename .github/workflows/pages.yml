@@ -36,13 +36,22 @@ jobs:
         with:
           dotnet-version: 10.0.x
 
-      # The API describes itself in OpenAPI. Start it in Development mode, save the
-      # document next to the static page, and the page renders the endpoint list from it.
+      # Pages can only host static files, so the published site is the console of the
+      # application plus a script that answers its requests from sample data.
+      - name: Assemble the demo site
+        run: |
+          mkdir -p _site/openapi
+          cp -r src/TaskTracker.Api/wwwroot/. _site/
+          cp site/demo-api.js _site/
+          sed -i 's|<script src="app.js" defer></script>|<script src="demo-api.js" defer></script>\n  &|' _site/index.html
+          grep -q 'demo-api.js' _site/index.html
+
+      # The API describes itself in OpenAPI. Start it, save the document next to the page,
+      # and the API Explorer builds its endpoint list from it.
       - name: Export OpenAPI document
         run: |
           dotnet build src/TaskTracker.Api --configuration Release
 
-          ASPNETCORE_ENVIRONMENT=Development \
           ASPNETCORE_URLS=http://localhost:5000 \
           ConnectionStrings__Default="Data Source=${RUNNER_TEMP}/openapi.db" \
           dotnet run --no-build --no-launch-profile --configuration Release --project src/TaskTracker.Api &
@@ -53,15 +62,15 @@ jobs:
             sleep 1
           done
 
-          curl -fsS http://localhost:5000/openapi/v1.json -o site/openapi.json
+          curl -fsS http://localhost:5000/openapi/v1.json -o _site/openapi/v1.json
           kill "$api_pid"
-          test -s site/openapi.json
+          test -s _site/openapi/v1.json
 
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
 
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
-          path: site
+          path: _site
 
       - name: Deploy to GitHub Pages
         id: deployment

@@ -31,8 +31,8 @@ POST {{host}}/api/v1/tasks
 Content-Type: application/json
 
 {
-  "title": "Learn C#",
-  "description": "Finish stage 4",
+  "title": "Write the release notes",
+  "description": "Summarize the changes since the last release",
   "dueDate": "2026-12-31T00:00:00Z"
 }
 
@@ -41,8 +41,8 @@ PUT {{host}}/api/v1/tasks/1
 Content-Type: application/json
 
 {
-  "title": "Learn C# and .NET",
-  "description": "Stage 3 done",
+  "title": "Publish the release notes",
+  "description": "Draft is ready for review",
   "status": "InProgress"
 }
 
@@ -106,4 +106,26 @@ Content-Type: application/json
 
 {
   "title": ""
+}
+
+### Register and sign in (choose your own password in the http-client environment file)
+# @name register
+POST {{host}}/api/v1/auth/register
+Content-Type: application/json
+
+{
+  "email": "demo@example.com",
+  "displayName": "Demo",
+  "password": "{{$dotenv PASSWORD}}"
+}
+
+### Add a webhook (needs the token from above)
+POST {{host}}/api/v1/webhooks
+Authorization: Bearer {{register.response.body.token}}
+Content-Type: application/json
+
+{
+  "name": "CI Notify",
+  "url": "https://example.com/hook",
+  "events": ["task.created", "task.completed"]
 }
